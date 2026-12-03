@@ -1,0 +1,97 @@
+extends PanelContainer
+
+signal drag_updated(card: String, canvas_position: Vector2)
+signal drag_released(card: String, canvas_position: Vector2)
+signal drag_cancelled
+signal card_clicked(card: String)
+
+const BOARD = preload("res://scripts/board.gd")
+
+var terrain := ""
+var is_spell := false
+var measure_tile: Callable
+var lifted_card: Control
+var press_position: Vector2
+var card_moved := false
+
+func _gui_input(event: InputEvent) -> void:
+	if terrain.is_empty() or is_instance_valid(lifted_card) or not event is InputEventMouseButton:
+		return
+	if event.button_index != MOUSE_BUTTON_LEFT or not event.pressed:
+		return
+	lifted_card = Control.new()
+	var cell := float(measure_tile.call())
+	lifted_card.size = Vector2.ONE * (cell - 1.0)
+	if terrain == "swamp":
+		lifted_card.size += Vector2.ONE * cell
+	lifted_card.top_level = true
+	lifted_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	lifted_card.z_index = 20
+	lifted_card.draw.connect(draw_obstacle_preview)
+	add_child(lifted_card)
+	self_modulate.a = 0.48
+	press_position = get_global_transform() * event.position
+	card_moved = false
+	move_lifted_card(press_position)
+	accept_event()
+
+func draw_obstacle_preview() -> void:
+	var preview_rect := Rect2(Vector2.ZERO, lifted_card.size)
+	var accent: Color = Color("d5b8ff") if is_spell else BOARD.TERRAIN_COLORS[terrain]
+	if is_spell:
+		lifted_card.draw_rect(preview_rect, accent.darkened(0.75))
+		lifted_card.draw_rect(preview_rect, accent, false, 2.0)
+		var icon: String = {"haste":"»", "jump":"↑", "agility":"↗", "slow":"↓", "dual wielding":"⚄"}[terrain]
+		lifted_card.draw_string(ThemeDB.fallback_font, Vector2(8, preview_rect.size.y * 0.7), icon, HORIZONTAL_ALIGNMENT_LEFT, -1, int(preview_rect.size.y * 0.65), accent)
+		return
+	if terrain == "swamp":
+		var cell := float(measure_tile.call())
+		for offset in BOARD.placement_cells(terrain, Vector2i.ZERO):
+			var rect := Rect2(Vector2(offset) * cell, Vector2.ONE * (cell - 1.0))
+			draw_preview_tile(rect, accent)
+	else:
+		draw_preview_tile(preview_rect, accent)
+
+func draw_preview_tile(rect: Rect2, accent: Color) -> void:
+	lifted_card.draw_rect(rect, accent.darkened(0.7))
+	lifted_card.draw_rect(rect, accent, false, 1.0)
+	BOARD.draw_terrain(lifted_card, terrain, rect.get_center(), rect.size.x * 0.34)
+
+func _input(event: InputEvent) -> void:
+	if not is_instance_valid(lifted_card):
+		return
+	if event is InputEventMouseMotion:
+		var canvas_position: Vector2 = get_canvas_transform().affine_inverse() * event.position
+		card_moved = card_moved or canvas_position.distance_to(press_position) >= 6
+		move_lifted_card(canvas_position)
+	elif event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and not event.pressed:
+		var drop_position: Vector2 = get_canvas_transform().affine_inverse() * event.position
+		clear_lifted_card()
+		get_viewport().set_input_as_handled()
+		if not card_moved and drop_position.distance_to(press_position) < 6:
+			drag_cancelled.emit()
+			card_clicked.emit(terrain)
+		else:
+			drag_released.emit(terrain, drop_position)
+	elif event.is_action_pressed("ui_cancel"):
+		cancel_drag()
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT and is_instance_valid(lifted_card):
+		cancel_drag()
+
+func move_lifted_card(canvas_position: Vector2) -> void:
+	var offset := Vector2.ONE * (float(measure_tile.call()) - 1.0) / 2.0
+	lifted_card.global_position = canvas_position - offset
+	drag_updated.emit(terrain, canvas_position)
+
+func cancel_drag() -> void:
+	clear_lifted_card()
+	drag_cancelled.emit()
+
+func clear_lifted_card() -> void:
+	lifted_card.hide()
+	remove_child(lifted_card)
+	lifted_card.queue_free()
+	lifted_card = null
+	self_modulate.a = 1.0

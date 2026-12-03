@@ -1,0 +1,25 @@
+[Unit]
+Description=Funny Steps lobby server
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/funny-steps/app
+Environment=HOME=/tmp
+EnvironmentFile=/etc/funny-steps/server.env
+ExecStart=/opt/funny-steps/godot --headless --path /opt/funny-steps/app -- --server
+Restart=on-failure
+RestartSec=3
+MemoryMax=256M
+TasksMax=64
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
