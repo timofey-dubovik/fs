@@ -1,0 +1,5 @@
+.godot/
+.serena/
+build/
+Godot_v*-stable_win64.exe.zip
+scripts/main - Copy.cs

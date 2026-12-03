@@ -1,0 +1,23 @@
+[Unit]
+Description=Funny Steps update downloads
+After=network-online.target docker.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+DynamicUser=yes
+WorkingDirectory=/opt/funny-steps/releases
+ExecStart=/usr/bin/python3 -m http.server 23571 --bind 172.18.0.1 --directory /opt/funny-steps/releases
+Restart=on-failure
+RestartSec=3
+MemoryMax=64M
+TasksMax=32
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+StandardOutput=null
+StandardError=null
+
+[Install]
+WantedBy=multi-user.target
