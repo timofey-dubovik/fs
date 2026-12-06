@@ -2,6 +2,7 @@ extends Node
 
 const SERVER_URL := "wss://bladelores.duckdns.org/funny-steps"
 const PORT := 23570
+const RUN_RULES = preload("res://scripts/run_rules.gd")
 var online := false
 var server_mode := false
 var rooms := {}
@@ -151,7 +152,7 @@ func _broadcast_list() -> void:
 func _room_view(id: String, r: Dictionary, peer_id: int) -> Dictionary:
 	var members := []
 	for member in r.members: members.append(member.name)
-	return {"id":id, "name":r.name, "capacity":r.capacity, "members":members, "owner":r.owner == peer_id, "code":r.code, "chat":r.chat, "started":r.started}
+	return {"id":id, "name":r.name, "capacity":r.capacity, "members":members, "owner":r.owner == peer_id, "code":r.code, "chat":r.chat, "started":r.started, "rules":r.rules}
 
 func _broadcast_room(id: String) -> void:
 	if not rooms.has(id): return
@@ -170,7 +171,7 @@ func create_room(title: String, capacity: int, private: bool, name_value: String
 	if identities[sender].name.is_empty(): identities[sender].name = "Player"
 	var id := Crypto.new().generate_random_bytes(8).hex_encode()
 	var code := Crypto.new().generate_random_bytes(4).hex_encode().to_upper() if private else ""
-	rooms[id] = {"name":clean, "owner":sender, "owner_token":identities[sender].token, "capacity":clampi(capacity, 2, 4), "code":code, "started":false, "chat":[], "members":[{"peer":sender, "token":identities[sender].token, "name":identities[sender].name}], "engine":null}
+	rooms[id] = {"name":clean, "owner":sender, "owner_token":identities[sender].token, "capacity":clampi(capacity, 2, 4), "code":code, "started":false, "chat":[], "rules":RUN_RULES.defaults(), "members":[{"peer":sender, "token":identities[sender].token, "name":identities[sender].name}], "engine":null}
 	_broadcast_room(id)
 
 @rpc("any_peer", "call_remote", "reliable")
@@ -219,6 +220,10 @@ func start_race() -> void:
 	if not server_mode or id.is_empty(): return
 	var r: Dictionary = rooms[id]
 	if r.owner != sender or r.started: return
+	var problem := RUN_RULES.problem(r.rules, r.capacity)
+	if not problem.is_empty():
+		client_error.rpc_id(sender, problem)
+		return
 	var engine = load("res://main.tscn").instantiate()
 	engine.name = "Race_" + id
 	engine.set_meta("lobby_engine", true)
@@ -230,7 +235,7 @@ func start_race() -> void:
 	while engine.peers.size() < r.capacity: engine.peers.append(0)
 	r.started = true
 	r.engine = engine
-	engine.start_game()
+	engine.start_game(r.rules)
 	for member in r.members: member.seat = engine.peers.find(member.peer)
 	_broadcast_room(id)
 
@@ -243,8 +248,19 @@ func publish_game(engine) -> void:
 func action(action_name: String, data: Dictionary) -> void:
 	var sender := multiplayer.get_remote_sender_id()
 	var id := _find_room(sender)
-	if not server_mode or id.is_empty() or not rooms[id].started: return
-	var engine = rooms[id].engine
+	if not server_mode or id.is_empty(): return
+	var r: Dictionary = rooms[id]
+	if action_name == "save_rules":
+		if r.started or r.owner != sender: return
+		var problem := RUN_RULES.problem(data, r.capacity)
+		if not problem.is_empty():
+			client_error.rpc_id(sender, problem)
+			return
+		r.rules = data
+		_broadcast_room(id)
+		return
+	if not r.started: return
+	var engine = r.engine
 	var seat: int = engine.peers.find(sender)
 	if seat < 0: return
 	if action_name == "concede":
@@ -404,6 +420,11 @@ func _send_chat() -> void:
 
 func render() -> void:
 	if not online or server_mode: return
+	if game.has_rules_editor():
+		if connected and room.get("owner", false) and not room.get("started", true) and room.has("rules"):
+			game.rules_editor.set_racer_count(room.capacity)
+			return
+		game.close_rules_editor()
 	var focused := ""
 	var caret := 0
 	var old_focus := get_viewport().gui_get_focus_owner()
@@ -493,6 +514,13 @@ func _render_browser(columns: HBoxContainer) -> void:
 	game.button("Create lobby", func(): _save_name(); create_room.rpc_id(1, draft_room_name, 4, draft_private, display_name), create).custom_minimum_size.y = 42
 	game.text_label(create, "Choose the number of racers in the waiting room.", 14, Color("bed0e4"), true)
 
+func _open_rules_editor() -> void:
+	if not connected or not room.get("owner", false) or room.get("started", true) or not room.has("rules"): return
+	game.open_rules_editor(room.rules, room.capacity, true, func(rules, _racer_count):
+		message = ""
+		send_action("save_rules", rules)
+		render())
+
 func _render_waiting_room(columns: HBoxContainer) -> void:
 	var details = game.panel_box(columns)
 	details.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -506,6 +534,10 @@ func _render_waiting_room(columns: HBoxContainer) -> void:
 	for index in range(room.members.size()):
 		game.text_label(details, "●  " + str(room.members[index]) + ("  ·  Host" if index == 0 else ""), 16)
 	game.text_label(details, "Empty seats become bots when the race starts.", 14, Color("bed0e4"), true)
+	var rules_problem := ""
+	if room.has("rules"):
+		game.text_label(details, "Starting hand  ·  %d terrain / %d magic" % [room.rules.starting.terrain, room.rules.starting.magic], 14, Color("bed0e4"), true)
+		rules_problem = RUN_RULES.problem(room.rules, room.capacity)
 	if room.owner and not room.started:
 		game.text_label(details, "TOTAL RACERS", 15, Color("ffcf74"))
 		var row := HBoxContainer.new()
@@ -513,7 +545,10 @@ func _render_waiting_room(columns: HBoxContainer) -> void:
 		game.button("−", func(): change_capacity.rpc_id(1, room.capacity - 1), row, room.capacity <= maxi(2, room.members.size()))
 		game.text_label(row, "   %d   " % room.capacity, 19)
 		game.button("+", func(): change_capacity.rpc_id(1, room.capacity + 1), row, room.capacity >= 4)
-		game.button("Start race", func(): start_race.rpc_id(1), details).custom_minimum_size.y = 42
+		if room.has("rules"):
+			game.button("Edit run settings", _open_rules_editor, details).custom_minimum_size.y = 38
+			if not rules_problem.is_empty(): game.text_label(details, rules_problem, 14, Color("ffb39b"), true)
+		game.button("Start race", func(): start_race.rpc_id(1), details, not rules_problem.is_empty()).custom_minimum_size.y = 42
 	else:
 		game.text_label(details, "Waiting for the host to start the race.", 15, Color("bed0e4"), true)
 	var chat_box = game.panel_box(columns)

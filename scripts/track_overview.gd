@@ -25,6 +25,7 @@ func _draw() -> void:
 		draw_rect(Rect2(MARGIN + int(tile[0]) * cell, 4 + int(tile[1]) * 7, maxf(2, cell - 1), 6), tint.darkened(0.2))
 	for i in range(game_state.players.size()):
 		var player: Dictionary = game_state.players[i]
+		if player.x < 0: continue
 		draw_circle(Vector2(MARGIN + (player.x + 0.5) * cell, 7 + player.y * 7), 3.5, player_colors[i], true, -1, true)
 	if board.large_tiles:
 		var position := clampf((scroller.scroll_horizontal - BOARD.TRACK_ORIGIN.x) / board.tile_size(), 0, BOARD.COLUMNS)

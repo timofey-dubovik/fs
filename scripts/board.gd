@@ -7,7 +7,7 @@ signal move_clicked(option: Dictionary)
 const TERRAIN_COLORS := {
 	"stone": Color("bac9dc"), "pit": Color("f2aa82"), "marsh": Color("8adbbb"),
 	"swamp": Color("c0cf78"), "ice": Color("a4e8ff"), "cracked_ice": Color("75b3cf"),
-	"quicksand": Color("ecc265"), "meadow": Color("b9ef70"),
+	"quicksand": Color("ecc265"), "meadow": Color("b9ef70"), "bridge": Color("e8b479"), "forest": Color("6dd990"),
 }
 const TRACK_ORIGIN := Vector2(4, 4)
 const COLUMNS := 50
@@ -23,6 +23,8 @@ var terrain_descriptions: Dictionary
 var move_options: Dictionary
 var reachable_tiles: Dictionary
 var hide_move_highlights := false
+var push_range: Array[Vector2i] = []
+var push_targets: Dictionary
 var placing := false
 var accepts_terrain := false
 var drag_target := Vector2i(-1, -1)
@@ -38,6 +40,8 @@ var pan_start := Vector2.ZERO
 var pan_scroll_start := 0
 var pan_click_tile := Vector2i(-1, -1)
 const MOVE_DURATION := 0.23
+const FOREST_FADE_DURATION := 0.28
+const FOREST_TOKEN_OPACITY := 0.52
 const TERRAIN_FLASH_DURATION := 0.32
 var overlay: Control
 var terrain_snapshot := {}
@@ -46,6 +50,7 @@ var positions: Array[Vector2i] = []
 var rendered_centers: Dictionary
 var move_origins: Dictionary
 var move_started: Dictionary
+var forest_fades: Dictionary
 var elapsed := 0.0
 var terrain_flash_started := 0.0
 var colors := [Color("ff6b76"), Color("69b8ff"), Color("70dfa6"), Color("ffc66d")]
@@ -76,7 +81,7 @@ func resize_track() -> void:
 
 func _process(delta: float) -> void:
 	elapsed += delta
-	if active_player >= 0 or not move_started.is_empty() or not terrain_flashes.is_empty():
+	if active_player >= 0 or not move_started.is_empty() or not forest_fades.is_empty() or not terrain_flashes.is_empty():
 		overlay.queue_redraw()
 
 func update_state(next_state: Dictionary, next_active_player: int) -> void:
@@ -87,10 +92,26 @@ func update_state(next_state: Dictionary, next_active_player: int) -> void:
 		var destination := Vector2i(player.x, player.y)
 		if p >= positions.size():
 			positions.append(destination)
-		elif positions[p] != destination:
-			move_origins[p] = rendered_centers.get(p, tile_rect(positions[p]).get_center())
+			continue
+		var previous := positions[p]
+		var previous_opacity := token_opacity(previous, terrain_snapshot)
+		var next_opacity := token_opacity(destination, game_state.terrain)
+		if previous_opacity != next_opacity:
+			var opacity := fade_opacity(p, previous_opacity) if previous.x >= 0 else 0.0
+			forest_fades[p] = Vector3(opacity, next_opacity, elapsed)
+		if previous == destination: continue
+		if previous.x >= 0 and destination.x >= 0:
+			move_origins[p] = rendered_centers.get(p, tile_rect(previous).get_center())
 			move_started[p] = elapsed
-			positions[p] = destination
+		else:
+			move_origins.erase(p)
+			move_started.erase(p)
+			if destination.x < 0:
+				# Keep fading at the last public position while the server hides the destination.
+				rendered_centers[p] = rendered_centers.get(p, tile_rect(previous).get_center())
+			else:
+				rendered_centers.erase(p)
+		positions[p] = destination
 	if terrain_snapshot != game_state.terrain:
 		terrain_flashes.clear()
 		for key in game_state.terrain:
@@ -151,7 +172,7 @@ func draw_overlay() -> void:
 			var rect := tile_rect(tile).grow(-1)
 			overlay.draw_rect(rect, Color(0.36, 0.93, 0.72, 0.28))
 			overlay.draw_rect(rect, Color(0.50, 1.0, 0.81, 0.65), false, 1.0)
-	if spell_board_tile.x >= 0:
+	if spell_board_tile.x >= 0 and spell_drag != "telekinesis":
 		var board_rect := Rect2(TRACK_ORIGIN, Vector2(tile_size() * COLUMNS, tile_size() * LANES))
 		if is_instance_valid(visible_area):
 			var visible_rect := visible_area.get_global_rect()
@@ -160,6 +181,13 @@ func draw_overlay() -> void:
 		board_rect = board_rect.grow(-2)
 		overlay.draw_rect(board_rect, Color(0.82, 0.65, 1.0, 0.12))
 		overlay.draw_rect(board_rect, Color("e9bdff"), false, 3.0)
+	for tile in push_range:
+		overlay.draw_rect(tile_rect(tile), Color(0.82, 0.65, 1.0, 0.20))
+	for tile in push_targets:
+		var target_rect := tile_rect(tile).grow(-2)
+		if spell_drag == "telekinesis" and spell_board_tile == tile:
+			overlay.draw_rect(target_rect, Color(0.91, 0.74, 1.0, 0.35))
+		overlay.draw_rect(target_rect, Color("e9bdff"), false, 3.0)
 	if not hide_move_highlights: draw_move_options()
 	draw_tokens(tile_size())
 	if spell_target >= 0 and spell_board_tile.x < 0:
@@ -189,11 +217,27 @@ func draw_finish_tile(rect: Rect2) -> void:
 			if (row + column) % 2 == 0:
 				draw_rect(Rect2(rect.position + Vector2(column, row) * checker, checker), Color("edc47f"))
 
+func token_opacity(tile: Vector2i, terrain: Dictionary) -> float:
+	if tile.x < 0: return 0.0
+	return FOREST_TOKEN_OPACITY if terrain.get("%d,%d" % [tile.x, tile.y], "") == "forest" else 1.0
+
+func fade_opacity(player: int, resting_opacity: float) -> float:
+	if not forest_fades.has(player): return resting_opacity
+	var fade: Vector3 = forest_fades[player]
+	var progress := clampf((elapsed - fade.z) / FOREST_FADE_DURATION, 0.0, 1.0)
+	return lerpf(fade.x, fade.y, smoothstep(0.0, 1.0, progress))
+
 func draw_tokens(cell: float) -> void:
 	for p in range(positions.size()):
 		var tile := positions[p]
-		var center := tile_rect(tile).get_center()
-		var count := positions.count(tile)
+		var resting_opacity := token_opacity(tile, terrain_snapshot)
+		var opacity := fade_opacity(p, resting_opacity)
+		if forest_fades.has(p) and elapsed - forest_fades[p].z >= FOREST_FADE_DURATION:
+			forest_fades.erase(p)
+			if tile.x < 0: rendered_centers.erase(p)
+		if opacity <= 0.0: continue
+		var center: Vector2 = rendered_centers[p] if tile.x < 0 else tile_rect(tile).get_center()
+		var count := positions.count(tile) if tile.x >= 0 else 1
 		var radius := cell * (0.20 if count > 1 else 0.31)
 		if count > 1:
 			var index := positions.slice(0, p).count(tile)
@@ -208,25 +252,25 @@ func draw_tokens(cell: float) -> void:
 				center = origin.lerp(center, ease(progress, 0.48))
 				center.y -= sin(progress * PI) * cell * 0.28
 				var trail: Color = colors[p]
-				trail.a = 0.35 * (1.0 - progress)
+				trail.a = 0.35 * (1.0 - progress) * opacity
 				overlay.draw_line(origin, center, trail, radius * 0.8, true)
 		rendered_centers[p] = center
 		if p == active_player:
 			var ring: Color = colors[p]
 			var pulse := 0.5 + 0.5 * sin(elapsed * 5.0)
-			ring.a = 0.40 + 0.40 * pulse
+			ring.a = (0.40 + 0.40 * pulse) * opacity
 			overlay.draw_arc(center, radius + 2.5 + pulse * 1.4, 0.0, TAU, 24, ring, 1.2, true)
-		overlay.draw_circle(center + Vector2(0, 2), radius + 1, Color("122329"), true, -1, true)
-		overlay.draw_circle(center, radius, colors[p], true, -1, true)
-		overlay.draw_arc(center, radius - 0.7, PI, TAU, 16, colors[p].lightened(0.52), 1.0, true)
-		draw_player_icon(p, center, 14 if count > 1 else 20, overlay)
+		overlay.draw_circle(center + Vector2(0, 2), radius + 1, Color(Color("122329"), opacity), true, -1, true)
+		overlay.draw_circle(center, radius, Color(colors[p], opacity), true, -1, true)
+		overlay.draw_arc(center, radius - 0.7, PI, TAU, 16, Color(colors[p].lightened(0.52), opacity), 1.0, true)
+		draw_player_icon(p, center, 14 if count > 1 else 20, overlay, opacity)
 
-func draw_player_icon(player: int, center: Vector2, font_size: int, canvas: CanvasItem = self) -> void:
+func draw_player_icon(player: int, center: Vector2, font_size: int, canvas: CanvasItem = self, opacity := 1.0) -> void:
 	var font := ThemeDB.fallback_font
 	var icon: String = PLAYER_ICONS[player]
 	var width := font.get_string_size(icon, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
 	var baseline := center.y + (font.get_ascent(font_size) - font.get_descent(font_size)) / 2
-	canvas.draw_string(font, Vector2(center.x - width / 2, baseline), icon, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color("102036"))
+	canvas.draw_string(font, Vector2(center.x - width / 2, baseline), icon, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, Color(Color("102036"), opacity))
 
 static func draw_terrain(canvas: CanvasItem, tile: String, center: Vector2, radius: float) -> void:
 	var accent: Color = TERRAIN_COLORS[tile]
@@ -255,6 +299,18 @@ static func draw_terrain(canvas: CanvasItem, tile: String, center: Vector2, radi
 			canvas.draw_line(center + Vector2(0, -0.83) * radius, center + Vector2(-0.44, 0.59) * radius, Color("e7fbff"), 1.4, true)
 			if tile == "cracked_ice":
 				canvas.draw_polyline(PackedVector2Array([center + Vector2(-0.82, -0.25) * radius, center + Vector2(-0.12, -0.18) * radius, center + Vector2(0.08, 0.34) * radius, center + Vector2(0.59, 0.50) * radius]), Color("233544"), 1.5, true)
+		"bridge":
+			for plank in range(-2, 3):
+				var offset := Vector2(plank * 0.36, 0) * radius
+				canvas.draw_rect(Rect2(center + offset - Vector2(0.15, 0.53) * radius, Vector2(0.3, 1.06) * radius), accent)
+			for rail in [-0.54, 0.54]:
+				var offset := Vector2(0, rail) * radius
+				canvas.draw_line(center + offset - Vector2.RIGHT * radius, center + offset + Vector2.RIGHT * radius, accent.lightened(0.35), 1.4, true)
+		"forest":
+			for tree in [Vector2(-0.47, 0.31), Vector2(0.47, 0.31), Vector2(0, -0.28)]:
+				var top: Vector2 = center + tree * radius
+				canvas.draw_line(top, top + Vector2.DOWN * radius * 0.48, Color("cc9a69"), 1.6, true)
+				canvas.draw_colored_polygon(PackedVector2Array([top - Vector2.DOWN * radius * 0.57, top + Vector2(-0.42, 0.2) * radius, top + Vector2(0.42, 0.2) * radius]), accent)
 		"quicksand":
 			for band in range(3):
 				var width := radius * (0.34 + band * 0.27)
@@ -288,7 +344,7 @@ func _gui_input(event: InputEvent) -> void:
 			if not pan_dragging:
 				if move_options.has(pan_click_tile):
 					move_clicked.emit(move_options[pan_click_tile])
-				elif placing and pan_click_tile.x >= 0 and pan_click_tile.x < COLUMNS and pan_click_tile.y >= 0 and pan_click_tile.y < LANES:
+				elif push_targets.has(pan_click_tile) or (placing and pan_click_tile.x >= 0 and pan_click_tile.x < COLUMNS and pan_click_tile.y >= 0 and pan_click_tile.y < LANES):
 					tile_clicked.emit(pan_click_tile.x, pan_click_tile.y)
 		accept_event()
 	elif event is InputEventMouseMotion and pan_pressed:
@@ -324,7 +380,10 @@ func _get_tooltip(at_position: Vector2) -> String:
 		var detail := " · Ends movement" if option.tile == "quicksand" else (" · Gain 1 point" if option.tile == "meadow" else "")
 		return "%s · Costs %d point%s%s" % ["Jump here" if option.jump else "Move here", option.cost, "" if option.cost == 1 else "s", detail]
 	var terrain: String = game_state.terrain.get("%d,%d" % [tile.x, tile.y], "")
+	if push_targets.has(tile): return "Push %s one tile toward the finish" % terrain
+	if tile in push_range: return "In Telekinesis range · No available push"
 	if terrain == "cracked_ice": return "Cracked ice. Turns into a pit when the player leaves."
+	if terrain == "bridge": return "Bridge · Crosses %s" % game_state.get("bridge_base", {}).get("%d,%d" % [tile.x, tile.y], "a hazard")
 	if terrain != "":
 		return "%s · %s" % [terrain.capitalize(), terrain_descriptions.get(terrain, "")]
 	return "Tile %d · Lane %d" % [tile.x + 1, tile.y + 1]
@@ -334,31 +393,43 @@ func tile_rect(tile: Vector2i) -> Rect2:
 	return Rect2(TRACK_ORIGIN + Vector2(tile) * cell, Vector2.ONE * (cell - 1))
 
 static func placement_cells(card: String, anchor: Vector2i) -> Array[Vector2i]:
-	if card == "swamp":
+	if card in ["swamp", "forest"]:
 		return [anchor, anchor + Vector2i.RIGHT, anchor + Vector2i.DOWN, anchor + Vector2i(1, 1)]
 	return [anchor]
 
-static func tile_available(state: Dictionary, tile: Vector2i) -> bool:
-	if tile.x <= 0 or tile.x >= COLUMNS - 1 or tile.y < 0 or tile.y >= LANES:
-		return false
-	if state.terrain.has("%d,%d" % [tile.x, tile.y]):
-		return false
-	for player in state.players:
-		if player.x == tile.x and player.y == tile.y:
+static func terrain_fits(state: Dictionary, card: String, cells: Array[Vector2i], vacated: Array[Vector2i] = []) -> bool:
+	for tile in cells:
+		if tile.x <= 0 or tile.x >= COLUMNS - 1 or tile.y < 0 or tile.y >= LANES:
 			return false
-	return true
+		var ground: String = state.terrain.get("%d,%d" % [tile.x, tile.y], "")
+		if card == "bridge":
+			if ground not in ["pit", "quicksand"]: return false
+		elif ground != "" and tile not in vacated:
+			return false
+	return not terrain_occupied(state, cells)
+
+static func terrain_occupied(state: Dictionary, cells: Array[Vector2i]) -> bool:
+	for player in state.players:
+		if Vector2i(player.x, player.y) in cells: return true
+	return false
+
+static func push_source(state: Dictionary, tile: Vector2i) -> Array[Vector2i]:
+	var tile_key := "%d,%d" % [tile.x, tile.y]
+	var card: String = state.terrain.get(tile_key, "")
+	if card in ["", "bridge", "cracked_ice"]: return []
+	var anchor: Vector2i = state.get("terrain_anchors", {}).get(tile_key, tile)
+	var source := placement_cells(card, anchor)
+	for cell in source:
+		if state.terrain.get("%d,%d" % [cell.x, cell.y], "") != card: return []
+	return source
 
 func update_card_target(card: String, canvas_position: Vector2) -> void:
 	var tile := tile_at(get_global_transform().affine_inverse() * canvas_position)
 	drag_target = Vector2i(-1, -1)
 	drag_terrain = card
 	if accepts_terrain and (visible_area == null or visible_area.get_global_rect().has_point(canvas_position)):
-		var fits := true
-		for cell_pos in placement_cells(card, tile):
-			if not tile_available(game_state, cell_pos):
-				fits = false
-				break
-		if fits: drag_target = tile
+		if terrain_fits(game_state, card, placement_cells(card, tile)):
+			drag_target = tile
 	overlay.queue_redraw()
 
 func drop_card(card: String, canvas_position: Vector2) -> void:
@@ -381,6 +452,12 @@ func update_spell_target(card: String, canvas_position: Vector2) -> void:
 		return
 	var point: Vector2 = get_global_transform().affine_inverse() * canvas_position
 	var tile := tile_at(point)
+	if card == "telekinesis":
+		if push_targets.has(tile):
+			spell_target = spell_actor
+			spell_board_tile = tile
+		overlay.queue_redraw()
+		return
 	if card != "slow" and tile.x >= 0 and tile.x < COLUMNS and tile.y >= 0 and tile.y < LANES:
 		spell_target = spell_actor
 		spell_board_tile = tile
@@ -388,6 +465,7 @@ func update_spell_target(card: String, canvas_position: Vector2) -> void:
 		return
 	var closest := tile_size() * 0.35
 	for p in range(positions.size()):
+		if positions[p].x < 0: continue
 		if (card == "slow" and p == spell_actor) or (card != "slow" and p != spell_actor): continue
 		var center: Vector2 = rendered_centers.get(p, tile_rect(positions[p]).get_center())
 		var distance := point.distance_to(center)

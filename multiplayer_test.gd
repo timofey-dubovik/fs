@@ -10,8 +10,52 @@ func wait_until(predicate: Callable, seconds := 8.0) -> bool:
 		await create_timer(0.05).timeout
 	return false
 
+func verify_host_rules(lobby) -> bool:
+	if not await wait_until(func(): return lobby.room.chat.any(func(line): return "guest rules sent" in line)):
+		return false
+	if lobby.room.rules.starting.terrain != 5:
+		print("FAIL: guest changed the rules")
+		return false
+	var invalid: Dictionary = lobby.room.rules.duplicate(true)
+	invalid.starting.magic = 99
+	lobby.send_action("save_rules", invalid)
+	if not await wait_until(func(): return "needs" in lobby.message):
+		print("FAIL: invalid deck settings were accepted")
+		return false
+	lobby._open_rules_editor()
+	var editor = lobby.game.rules_editor
+	if not is_instance_valid(editor): return false
+	editor.preset_buttons.Tiny.pressed.emit()
+	editor.commit_button.pressed.emit()
+	if not await wait_until(func(): return lobby.room.rules.terrain.forest.copies == 4 and lobby.room.rules.magic.haste.copies == 2):
+		print("FAIL: host deck preset was not saved")
+		return false
+	lobby._open_rules_editor()
+	editor = lobby.game.rules_editor
+	if not is_instance_valid(editor) or not editor.preset_buttons.Tiny.button_pressed: return false
+	editor.hand_fields.terrain.value = 1
+	editor.hand_fields.magic.value = 1
+	for kind in ["terrain", "magic"]:
+		for card in editor.card_fields[kind]:
+			editor.card_fields[kind][card].toggle.button_pressed = card in ["forest", "haste"]
+	editor.card_fields.terrain.forest.copies.value = 2
+	editor.card_fields.magic.haste.copies.value = 2
+	editor.commit_button.pressed.emit()
+	if not await wait_until(func(): return lobby.room.rules.starting.terrain == 1 and lobby.room.rules.terrain.forest.copies == 2):
+		print("FAIL: host rules were not saved")
+		return false
+	lobby.change_capacity.rpc_id(1, 3)
+	if not await wait_until(func(): return lobby.room.capacity == 3): return false
+	lobby.start_race.rpc_id(1)
+	if not await wait_until(func(): return "needs 3" in lobby.message) or not lobby.game.state.is_empty():
+		print("FAIL: race started without enough cards at the new capacity")
+		return false
+	lobby.change_capacity.rpc_id(1, 2)
+	return await wait_until(func(): return lobby.room.capacity == 2)
+
 func run() -> void:
 	var is_host := "host" in OS.get_cmdline_user_args()
+	var verify_rules := "rules" in OS.get_cmdline_user_args()
 	var game = load("res://main.tscn").instantiate()
 	root.add_child(game)
 	await process_frame
@@ -44,6 +88,10 @@ func run() -> void:
 			print("FAIL: join")
 			quit(1)
 			return
+		if verify_rules and not await verify_host_rules(lobby):
+			print("FAIL: host rules editor")
+			quit(1)
+			return
 		lobby.ui_chat.text = "unfinished message"
 		lobby.ui_chat.text_changed.emit("unfinished message")
 		lobby.chat.rpc_id(1, "hello")
@@ -74,6 +122,20 @@ func run() -> void:
 		var code := FileAccess.get_file_as_string(code_path)
 		DirAccess.remove_absolute(ProjectSettings.globalize_path(code_path))
 		lobby.join_room.rpc_id(1, lobby.listing[0].id, code, "Guest")
+		if verify_rules:
+			if not await wait_until(func(): return lobby.room.has("rules")):
+				print("FAIL: guest didn't receive default rules")
+				quit(1)
+				return
+			lobby._open_rules_editor()
+			if game.has_rules_editor() or game.root.find_children("*", "Button", true, false).any(func(control): return control.text == "Edit run settings"):
+				print("FAIL: guest can access the rules editor")
+				quit(1)
+				return
+			var unauthorized: Dictionary = lobby.room.rules.duplicate(true)
+			unauthorized.starting.terrain = 4
+			lobby.send_action("save_rules", unauthorized)
+			lobby.chat.rpc_id(1, "guest rules sent")
 	if not await wait_until(func(): return not game.state.is_empty()):
 		print("FAIL: start")
 		quit(1)
@@ -82,6 +144,12 @@ func run() -> void:
 		print("FAIL: player count")
 		quit(1)
 		return
+	if verify_rules:
+		var local_racer: Dictionary = game.state.players[int(game.get_meta("slot"))]
+		if local_racer.terrain != ["forest"] or local_racer.magic != ["haste"]:
+			print("FAIL: race did not deal the configured starting hand")
+			quit(1)
+			return
 	lobby.send_action("guess", {"value":1 if is_host else 2})
 	if not await wait_until(func(): return game.state.phase != "guess", 6):
 		print("FAIL: action synchronization")

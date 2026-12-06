@@ -22,7 +22,7 @@ func _gui_input(event: InputEvent) -> void:
 	lifted_card = Control.new()
 	var cell := float(measure_tile.call())
 	lifted_card.size = Vector2.ONE * (cell - 1.0)
-	if terrain == "swamp":
+	if terrain in ["swamp", "forest"]:
 		lifted_card.size += Vector2.ONE * cell
 	lifted_card.top_level = true
 	lifted_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -41,10 +41,10 @@ func draw_obstacle_preview() -> void:
 	if is_spell:
 		lifted_card.draw_rect(preview_rect, accent.darkened(0.75))
 		lifted_card.draw_rect(preview_rect, accent, false, 2.0)
-		var icon: String = {"haste":"»", "jump":"↑", "agility":"↗", "slow":"↓", "dual wielding":"⚄"}[terrain]
+		var icon: String = {"haste":"»", "jump":"↑", "agility":"↗", "slow":"↓", "dual wielding":"⚄", "telekinesis":"⇢"}[terrain]
 		lifted_card.draw_string(ThemeDB.fallback_font, Vector2(8, preview_rect.size.y * 0.7), icon, HORIZONTAL_ALIGNMENT_LEFT, -1, int(preview_rect.size.y * 0.65), accent)
 		return
-	if terrain == "swamp":
+	if terrain in ["swamp", "forest"]:
 		var cell := float(measure_tile.call())
 		for offset in BOARD.placement_cells(terrain, Vector2i.ZERO):
 			var rect := Rect2(Vector2(offset) * cell, Vector2.ONE * (cell - 1.0))

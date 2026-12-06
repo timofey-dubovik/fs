@@ -43,7 +43,7 @@ func _manifest_received(result: int, status: int, _headers: PackedStringArray, b
 	maybe_offer()
 
 func maybe_offer() -> void:
-	if available.is_empty() or dismissed or busy or not game.state.is_empty(): return
+	if available.is_empty() or dismissed or busy or not game.state.is_empty() or game.has_rules_editor(): return
 	if is_instance_valid(game.lobby) and game.lobby.online: return
 	if is_instance_valid(game.audio_settings) and game.audio_settings.is_settings_open(): return
 	_show_dialog("Update available", "A newer version is available. Update now? The game will restart.", true)

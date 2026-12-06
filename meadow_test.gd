@@ -98,6 +98,15 @@ func run_test() -> void:
 		push_error("A bot must continue moving after gaining a meadow point")
 		quit(1)
 		return
+	game.state.players[1].x = 6
+	game.state.points = 2
+	game.state.terrain = {"7,1":"meadow", "9,1":"swamp", "7,0":"pit", "8,0":"stone", "8,2":"stone"}
+	for step in range(3):
+		game.bot_step()
+	if game.state.players[1].x != 8 or game.state.phase == "move":
+		push_error("A bot must hold its ground when an affordable step would take a longer route")
+		quit(1)
+		return
 	print("PASS: meadow movement and preview")
 	game.queue_free()
 	await process_frame
