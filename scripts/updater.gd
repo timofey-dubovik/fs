@@ -20,7 +20,7 @@ func _ready() -> void:
 	# Only installed Windows builds with a separate adjacent package can update.
 	if OS.get_name() != "Windows" or "--server" in OS.get_cmdline_user_args(): return
 	package_path = OS.get_executable_path().get_basename() + ".pck"
-	if not FileAccess.file_exists(package_path): return
+	if not FileAccess.file_exists(package_path) or FileAccess.file_exists(package_path + ".local"): return
 	staged_path = package_path + ".download-" + str(OS.get_process_id())
 	var request := HTTPRequest.new()
 	request.timeout = 10.0
@@ -35,12 +35,25 @@ func _manifest_received(result: int, status: int, _headers: PackedStringArray, b
 	if result != HTTPRequest.RESULT_SUCCESS or status != 200: return
 	var parsed = JSON.parse_string(body.get_string_from_utf8())
 	if not parsed is Dictionary: return
+	var version: Variant = parsed.get("version")
+	if not version is String or not is_newer_release(version, ProjectSettings.get_setting("application/config/version", "")): return
 	var hash_value := str(parsed.get("sha256", "")).to_lower()
 	var size_value := int(parsed.get("size", 0))
 	if hash_value.length() != 64 or not hash_value.is_valid_hex_number(false) or size_value <= 0 or size_value > MAX_PACKAGE_SIZE: return
 	if FileAccess.get_sha256(package_path).to_lower() == hash_value: return
-	available = {"sha256":hash_value, "size":size_value, "version":str(parsed.get("version", "new version")).left(40)}
+	available = {"sha256":hash_value, "size":size_value, "version":version}
 	maybe_offer()
+
+func is_newer_release(candidate: String, installed: String) -> bool:
+	var format := RegEx.create_from_string("\\A[0-9]{1,9}(\\.[0-9]{1,9}){2}\\z")
+	if format.search(candidate) == null or format.search(installed) == null: return false
+	var candidate_parts := candidate.split(".")
+	var installed_parts := installed.split(".")
+	for i in range(3):
+		var offered := int(candidate_parts[i])
+		var current := int(installed_parts[i])
+		if offered != current: return offered > current
+	return false
 
 func maybe_offer() -> void:
 	if available.is_empty() or dismissed or busy or not game.state.is_empty() or game.has_rules_editor(): return

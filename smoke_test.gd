@@ -65,6 +65,8 @@ func run_test() -> void:
 		elif game.current_player() == slot:
 			if game.state.phase == "terrain": game.perform(slot, "skip", {})
 			elif game.state.phase == "magic": game.perform(slot, "roll", {"effect":""})
+			elif game.state.phase == "encounter":
+				game.perform(slot, "continue_encounter" if game.state.encounter.has("result") else "fight", {})
 			elif game.state.phase == "move":
 				var player = game.state.players[slot]
 				var path = game.bot_path(player.x, player.y)

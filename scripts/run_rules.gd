@@ -1,7 +1,7 @@
 extends RefCounted
 
 const TERRAIN := ["stone", "marsh", "pit", "swamp", "ice", "quicksand", "meadow", "bridge", "forest"]
-const MAGIC := ["haste", "jump", "agility", "slow", "dual wielding", "telekinesis"]
+const MAGIC := ["haste", "jump", "agility", "slow", "dual wielding", "telekinesis", "nuke"]
 const CARDS := {"terrain": TERRAIN, "magic": MAGIC}
 const MAX_STARTING_CARDS := 99
 const MAX_COPIES := 240
@@ -30,6 +30,7 @@ static func deck_preset(name: String) -> Dictionary:
 		decks.terrain[TERRAIN[index]] = {"enabled": true, "copies": copies}
 	for card in MAGIC:
 		var copies: int = preset.dual_wielding_copies if card == "dual wielding" else preset.magic_copies
+		if card == "nuke": copies = 2 if name == "Extra large" else 1
 		decks.magic[card] = {"enabled": true, "copies": copies}
 	return decks
 

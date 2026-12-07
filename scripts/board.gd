@@ -4,11 +4,15 @@ signal tile_clicked(x: int, y: int)
 signal terrain_dropped(card: String, x: int, y: int)
 signal move_clicked(option: Dictionary)
 
+const ENCOUNTERS = preload("res://scripts/encounters.gd")
 const TERRAIN_COLORS := {
 	"stone": Color("bac9dc"), "pit": Color("f2aa82"), "marsh": Color("8adbbb"),
 	"swamp": Color("c0cf78"), "ice": Color("a4e8ff"), "cracked_ice": Color("75b3cf"),
 	"quicksand": Color("ecc265"), "meadow": Color("b9ef70"), "bridge": Color("e8b479"), "forest": Color("6dd990"),
+	"wasteland": Color("92989a"),
 }
+const REPLACEMENT_EXCEPTIONS := ["stone", "pit", "quicksand", "cracked_ice"]
+const TILE_SPELLS := ["telekinesis", "nuke"]
 const TRACK_ORIGIN := Vector2(4, 4)
 const COLUMNS := 50
 const LANES := 4
@@ -24,7 +28,8 @@ var move_options: Dictionary
 var reachable_tiles: Dictionary
 var hide_move_highlights := false
 var push_range: Array[Vector2i] = []
-var push_targets: Dictionary
+var spell_tiles: Dictionary
+var tile_spell := ""
 var placing := false
 var accepts_terrain := false
 var drag_target := Vector2i(-1, -1)
@@ -43,6 +48,7 @@ const MOVE_DURATION := 0.23
 const FOREST_FADE_DURATION := 0.28
 const FOREST_TOKEN_OPACITY := 0.52
 const TERRAIN_FLASH_DURATION := 0.32
+const COMBAT_NOTICE_DURATION := 2.5
 var overlay: Control
 var terrain_snapshot := {}
 var terrain_flashes: Dictionary
@@ -53,6 +59,8 @@ var move_started: Dictionary
 var forest_fades: Dictionary
 var elapsed := 0.0
 var terrain_flash_started := 0.0
+var combat_notice := {}
+var combat_notice_started := 0.0
 var colors := [Color("ff6b76"), Color("69b8ff"), Color("70dfa6"), Color("ffc66d")]
 
 func _ready() -> void:
@@ -81,10 +89,16 @@ func resize_track() -> void:
 
 func _process(delta: float) -> void:
 	elapsed += delta
-	if active_player >= 0 or not move_started.is_empty() or not forest_fades.is_empty() or not terrain_flashes.is_empty():
+	if active_player >= 0 or not move_started.is_empty() or not forest_fades.is_empty() or not terrain_flashes.is_empty() or not combat_notice.is_empty():
 		overlay.queue_redraw()
 
+func show_combat_notice(notice: Dictionary) -> void:
+	combat_notice = notice
+	combat_notice_started = elapsed
+	overlay.queue_redraw()
+
 func update_state(next_state: Dictionary, next_active_player: int) -> void:
+	var monsters_changed: bool = game_state.get("monsters", {}) != next_state.get("monsters", {})
 	game_state = next_state
 	active_player = next_active_player
 	for p in range(game_state.players.size()):
@@ -121,22 +135,28 @@ func update_state(next_state: Dictionary, next_active_player: int) -> void:
 		terrain_flash_started = elapsed
 		terrain_snapshot = game_state.terrain.duplicate()
 		queue_redraw()
+	elif monsters_changed:
+		queue_redraw()
 	overlay.queue_redraw()
 
 func _draw() -> void:
 	var cell := tile_size()
+	var monsters: Dictionary = game_state.get("monsters", {})
 	var track := Rect2(TRACK_ORIGIN - Vector2(3, 3), Vector2(cell * COLUMNS + 5, cell * LANES + 5))
 	draw_rect(track, Color("122a2c"))
 	draw_rect(track, Color("739b7c"), false)
 	for y in range(LANES):
 		for x in range(COLUMNS):
 			var rect := tile_rect(Vector2i(x, y))
-			var tile: String = game_state.terrain.get("%d,%d" % [x, y], "")
+			var tile_key := "%d,%d" % [x, y]
+			var tile: String = game_state.terrain.get(tile_key, "")
+			var has_monster := monsters.has(tile_key)
 			var color := Color("31534e") if (x + y) % 2 == 0 else Color("385e56")
 			if y % 2 == 1: color = color.lerp(Color("26424f"), 0.42)
 			if x == 0: color = Color("316b64")
 			if x == 49: color = Color("8d693e")
 			if tile != "": color = TERRAIN_COLORS[tile].darkened(0.62)
+			if has_monster: color = color.lerp(Color("61293b"), 0.65)
 			draw_rect(rect, color)
 			if x == 49:
 				draw_finish_tile(rect)
@@ -144,6 +164,18 @@ func _draw() -> void:
 				draw_circle(rect.get_center(), 1.8, Color("86ad99"), true, -1, true)
 			if tile != "":
 				draw_terrain(self, tile, rect.get_center(), rect.size.x * 0.34)
+			if has_monster: draw_monster_marker(rect)
+
+func draw_monster_marker(rect: Rect2) -> void:
+	var ink := Color("ffb077")
+	draw_rect(rect.grow(-1), ink, false, 1.5)
+	var radius := maxf(3.0, rect.size.x * 0.15)
+	var center := rect.end - Vector2.ONE * (radius + 2.0)
+	draw_circle(center, radius, Color("321623"), true, -1, true)
+	for offset in [-0.4, 0.0, 0.4]:
+		var start := center + Vector2(offset - 0.2, 0.48) * radius
+		var end := center + Vector2(offset + 0.2, -0.48) * radius
+		draw_line(start, end, ink, maxf(1.0, radius * 0.17), true)
 
 func draw_overlay() -> void:
 	for cell_key in game_state.get("placed_this_turn", {}):
@@ -172,7 +204,7 @@ func draw_overlay() -> void:
 			var rect := tile_rect(tile).grow(-1)
 			overlay.draw_rect(rect, Color(0.36, 0.93, 0.72, 0.28))
 			overlay.draw_rect(rect, Color(0.50, 1.0, 0.81, 0.65), false, 1.0)
-	if spell_board_tile.x >= 0 and spell_drag != "telekinesis":
+	if spell_board_tile.x >= 0 and spell_drag not in TILE_SPELLS:
 		var board_rect := Rect2(TRACK_ORIGIN, Vector2(tile_size() * COLUMNS, tile_size() * LANES))
 		if is_instance_valid(visible_area):
 			var visible_rect := visible_area.get_global_rect()
@@ -183,9 +215,9 @@ func draw_overlay() -> void:
 		overlay.draw_rect(board_rect, Color("e9bdff"), false, 3.0)
 	for tile in push_range:
 		overlay.draw_rect(tile_rect(tile), Color(0.82, 0.65, 1.0, 0.20))
-	for tile in push_targets:
+	for tile in spell_tiles:
 		var target_rect := tile_rect(tile).grow(-2)
-		if spell_drag == "telekinesis" and spell_board_tile == tile:
+		if spell_drag == tile_spell and spell_board_tile == tile:
 			overlay.draw_rect(target_rect, Color(0.91, 0.74, 1.0, 0.35))
 		overlay.draw_rect(target_rect, Color("e9bdff"), false, 3.0)
 	if not hide_move_highlights: draw_move_options()
@@ -193,6 +225,49 @@ func draw_overlay() -> void:
 	if spell_target >= 0 and spell_board_tile.x < 0:
 		var center: Vector2 = rendered_centers.get(spell_target, tile_rect(positions[spell_target]).get_center())
 		overlay.draw_arc(center, tile_size() * 0.38, 0, TAU, 32, Color("e9bdff"), 3.0, true)
+	if not combat_notice.is_empty(): draw_combat_notice()
+
+func draw_combat_notice() -> void:
+	var age := elapsed - combat_notice_started
+	if age >= COMBAT_NOTICE_DURATION:
+		combat_notice = {}
+		return
+	var visible_rect := Rect2(Vector2.ZERO, size)
+	if is_instance_valid(visible_area):
+		visible_rect = visible_rect.intersection(get_global_transform().affine_inverse() * visible_area.get_global_rect())
+	if visible_rect.size.x < 1.0: return
+	var font := get_theme_default_font()
+	var message: String = combat_notice.text
+	var font_size := 14
+	var width := font.get_string_size(message, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + 22.0
+	var height := 27.0
+	width = minf(width, visible_rect.size.x - 8.0)
+	if width <= 22.0: return
+	var position := Vector2(visible_rect.get_center().x - width * 0.5, visible_rect.position.y + 4.0)
+	var tile: Vector2i = combat_notice.get("tile", Vector2i(-1, -1))
+	var pointer_x := -1.0
+	if tile.x >= 0:
+		var tile_bounds := tile_rect(tile)
+		if visible_rect.intersects(tile_bounds):
+			position.x = clampf(tile_bounds.get_center().x - width * 0.5, visible_rect.position.x + 4.0, visible_rect.end.x - width - 4.0)
+			position.y = maxf(position.y, tile_bounds.position.y - height - 4.0)
+			pointer_x = clampf(tile_bounds.get_center().x, position.x + 10.0, position.x + width - 10.0)
+	var alpha := clampf((COMBAT_NOTICE_DURATION - age) / 0.35, 0.0, 1.0)
+	var ink := Color("c5efd1") if combat_notice.success else Color("ffd0ae")
+	ink.a = alpha
+	var bubble := StyleBoxFlat.new()
+	bubble.bg_color = Color(0.055, 0.09, 0.135, alpha)
+	bubble.border_color = Color(ink, alpha * 0.55)
+	bubble.set_border_width_all(1)
+	bubble.set_corner_radius_all(6)
+	overlay.draw_style_box(bubble, Rect2(position, Vector2(width, height)))
+	if pointer_x >= 0:
+		var tip := Vector2(pointer_x, position.y + height - 1.0)
+		var pointer := PackedVector2Array([tip + Vector2(-5, 0), tip + Vector2(0, 5), tip + Vector2(5, 0)])
+		overlay.draw_colored_polygon(pointer, bubble.bg_color)
+		overlay.draw_polyline(pointer, bubble.border_color, 1.0, true)
+	var baseline := (height - font.get_height(font_size)) * 0.5 + font.get_ascent(font_size)
+	overlay.draw_string(font, position + Vector2(11.0, baseline), message, HORIZONTAL_ALIGNMENT_LEFT, width - 22.0, font_size, ink)
 
 func draw_move_options() -> void:
 	for tile in move_options:
@@ -316,6 +391,11 @@ static func draw_terrain(canvas: CanvasItem, tile: String, center: Vector2, radi
 				var width := radius * (0.34 + band * 0.27)
 				var offset := Vector2(0, (band - 1) * 0.33 * radius)
 				canvas.draw_arc(center + offset, width, 0.12, PI - 0.12, 12, accent, 1.35, true)
+		"wasteland":
+			var dust := accent.darkened(0.38)
+			canvas.draw_line(center + Vector2(-0.98, -0.28) * radius, center + Vector2(0.72, -0.28) * radius, dust, 1.2, true)
+			canvas.draw_line(center + Vector2(-0.68, 0.38) * radius, center + Vector2(1.0, 0.38) * radius, dust, 1.2, true)
+			canvas.draw_line(center + Vector2(-0.28, 0.66) * radius, center + Vector2(0.47, 0.66) * radius, dust, 1.0, true)
 		"meadow":
 			for x in [-0.65, 0.0, 0.65]:
 				var base := center + Vector2(x, 0.7) * radius
@@ -344,7 +424,7 @@ func _gui_input(event: InputEvent) -> void:
 			if not pan_dragging:
 				if move_options.has(pan_click_tile):
 					move_clicked.emit(move_options[pan_click_tile])
-				elif push_targets.has(pan_click_tile) or (placing and pan_click_tile.x >= 0 and pan_click_tile.x < COLUMNS and pan_click_tile.y >= 0 and pan_click_tile.y < LANES):
+				elif spell_tiles.has(pan_click_tile) or (placing and pan_click_tile.x >= 0 and pan_click_tile.x < COLUMNS and pan_click_tile.y >= 0 and pan_click_tile.y < LANES):
 					tile_clicked.emit(pan_click_tile.x, pan_click_tile.y)
 		accept_event()
 	elif event is InputEventMouseMotion and pan_pressed:
@@ -375,17 +455,27 @@ func _get_tooltip(at_position: Vector2) -> String:
 	var tile := tile_at(at_position)
 	if tile.x < 0 or tile.x >= COLUMNS or tile.y < 0 or tile.y >= LANES:
 		return ""
+	var tile_key := "%d,%d" % [tile.x, tile.y]
+	var monster_terrain: String = game_state.get("monsters", {}).get(tile_key, "")
+	var monster_note := ""
+	if monster_terrain != "":
+		var monster: Dictionary = ENCOUNTERS.BY_TERRAIN[monster_terrain]
+		var max_health := ENCOUNTERS.hit_points(monster)
+		var health: int = game_state.get("monster_health", {}).get(tile_key, max_health)
+		monster_note = " · %s · Fight %d+ · %d/%d HP" % [monster.name, monster.target, health, max_health]
 	if move_options.has(tile):
 		var option: Dictionary = move_options[tile]
 		var detail := " · Ends movement" if option.tile == "quicksand" else (" · Gain 1 point" if option.tile == "meadow" else "")
-		return "%s · Costs %d point%s%s" % ["Jump here" if option.jump else "Move here", option.cost, "" if option.cost == 1 else "s", detail]
-	var terrain: String = game_state.terrain.get("%d,%d" % [tile.x, tile.y], "")
-	if push_targets.has(tile): return "Push %s one tile toward the finish" % terrain
+		return "%s · Costs %d point%s%s%s" % ["Jump here" if option.jump else "Move here", option.cost, "" if option.cost == 1 else "s", detail, monster_note]
+	var terrain: String = game_state.terrain.get(tile_key, "")
+	if spell_tiles.has(tile):
+		if tile_spell == "nuke": return "Turn this tile into Wasteland · Costs 2 points to enter"
+		return "Push %s one tile toward the finish" % terrain
 	if tile in push_range: return "In Telekinesis range · No available push"
-	if terrain == "cracked_ice": return "Cracked ice. Turns into a pit when the player leaves."
-	if terrain == "bridge": return "Bridge · Crosses %s" % game_state.get("bridge_base", {}).get("%d,%d" % [tile.x, tile.y], "a hazard")
+	if terrain == "cracked_ice": return "Cracked ice. Turns into a pit when the player leaves." + monster_note
+	if terrain == "bridge": return "Bridge · Crosses %s%s" % [game_state.get("bridge_base", {}).get(tile_key, "a hazard"), monster_note]
 	if terrain != "":
-		return "%s · %s" % [terrain.capitalize(), terrain_descriptions.get(terrain, "")]
+		return "%s · %s%s" % [terrain.capitalize(), terrain_descriptions.get(terrain, ""), monster_note]
 	return "Tile %d · Lane %d" % [tile.x + 1, tile.y + 1]
 
 func tile_rect(tile: Vector2i) -> Rect2:
@@ -397,16 +487,24 @@ static func placement_cells(card: String, anchor: Vector2i) -> Array[Vector2i]:
 		return [anchor, anchor + Vector2i.RIGHT, anchor + Vector2i.DOWN, anchor + Vector2i(1, 1)]
 	return [anchor]
 
-static func terrain_fits(state: Dictionary, card: String, cells: Array[Vector2i], vacated: Array[Vector2i] = []) -> bool:
+static func is_track_tile(x: int, y: int) -> bool:
+	return x >= 0 and x < COLUMNS and y >= 0 and y < LANES
+
+static func terrain_fits(state: Dictionary, card: String, cells: Array[Vector2i], vacated: Array[Vector2i] = [], replace := false) -> bool:
+	if replace and card == "wasteland":
+		# Nuke can overwrite any single board tile. Moving Wasteland still follows the push rules.
+		return cells.size() == 1 and is_track_tile(cells[0].x, cells[0].y)
+	var changes_terrain := false
 	for tile in cells:
 		if tile.x <= 0 or tile.x >= COLUMNS - 1 or tile.y < 0 or tile.y >= LANES:
 			return false
 		var ground: String = state.terrain.get("%d,%d" % [tile.x, tile.y], "")
+		if ground != card: changes_terrain = true
 		if card == "bridge":
 			if ground not in ["pit", "quicksand"]: return false
 		elif ground != "" and tile not in vacated:
-			return false
-	return not terrain_occupied(state, cells)
+			if not replace or ground in REPLACEMENT_EXCEPTIONS: return false
+	return (not replace or changes_terrain) and not terrain_occupied(state, cells)
 
 static func terrain_occupied(state: Dictionary, cells: Array[Vector2i]) -> bool:
 	for player in state.players:
@@ -417,18 +515,28 @@ static func push_source(state: Dictionary, tile: Vector2i) -> Array[Vector2i]:
 	var tile_key := "%d,%d" % [tile.x, tile.y]
 	var card: String = state.terrain.get(tile_key, "")
 	if card in ["", "bridge", "cracked_ice"]: return []
-	var anchor: Vector2i = state.get("terrain_anchors", {}).get(tile_key, tile)
-	var source := placement_cells(card, anchor)
-	for cell in source:
-		if state.terrain.get("%d,%d" % [cell.x, cell.y], "") != card: return []
+	var anchors: Dictionary = state.get("terrain_anchors", {})
+	if not anchors.has(tile_key): return [tile]
+	var anchor: Vector2i = anchors[tile_key]
+	var source: Array[Vector2i] = []
+	for y in range(anchor.y - 1, anchor.y + 2):
+		for x in range(anchor.x - 1, anchor.x + 2):
+			if anchors.get("%d,%d" % [x, y]) == anchor:
+				source.append(Vector2i(x, y))
 	return source
+
+static func push_destination(source: Array[Vector2i]) -> Array[Vector2i]:
+	var destination: Array[Vector2i] = []
+	for cell in source:
+		destination.append(cell + Vector2i.RIGHT)
+	return destination
 
 func update_card_target(card: String, canvas_position: Vector2) -> void:
 	var tile := tile_at(get_global_transform().affine_inverse() * canvas_position)
 	drag_target = Vector2i(-1, -1)
 	drag_terrain = card
 	if accepts_terrain and (visible_area == null or visible_area.get_global_rect().has_point(canvas_position)):
-		if terrain_fits(game_state, card, placement_cells(card, tile)):
+		if terrain_fits(game_state, card, placement_cells(card, tile), [], true):
 			drag_target = tile
 	overlay.queue_redraw()
 
@@ -452,8 +560,8 @@ func update_spell_target(card: String, canvas_position: Vector2) -> void:
 		return
 	var point: Vector2 = get_global_transform().affine_inverse() * canvas_position
 	var tile := tile_at(point)
-	if card == "telekinesis":
-		if push_targets.has(tile):
+	if card in TILE_SPELLS:
+		if spell_tiles.has(tile):
 			spell_target = spell_actor
 			spell_board_tile = tile
 		overlay.queue_redraw()

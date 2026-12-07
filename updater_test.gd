@@ -34,9 +34,18 @@ func run_test() -> void:
 		quit(0)
 		return
 	game.state = {"phase":"move"}
+	for version in ["0.0.2", "0.0.3", "0.0.4.invalid", null]:
+		var stale_request := HTTPRequest.new()
+		updater.add_child(stale_request)
+		var stale_manifest := JSON.stringify({"sha256":new_hash, "size":11, "version":version}).to_utf8_buffer()
+		updater._manifest_received(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), stale_manifest, stale_request)
+		if not updater.available.is_empty():
+			push_error("Older, same-version, and invalid packages must not be offered")
+			quit(1)
+			return
 	var request := HTTPRequest.new()
 	updater.add_child(request)
-	var manifest := JSON.stringify({"sha256":new_hash, "size":11, "version":"test"}).to_utf8_buffer()
+	var manifest := JSON.stringify({"sha256":new_hash, "size":11, "version":"0.0.10"}).to_utf8_buffer()
 	updater._manifest_received(HTTPRequest.RESULT_SUCCESS, 200, PackedStringArray(), manifest, request)
 	if updater.available.get("sha256", "") != new_hash or is_instance_valid(updater.layer):
 		push_error("Update check must defer its offer during a race")

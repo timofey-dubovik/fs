@@ -167,10 +167,18 @@ func run() -> void:
 		quit(1)
 		return
 	if game.state.phase == "magic" and game.current_player() == int(game.get_meta("slot")):
+		var slot: int = game.get_meta("slot")
 		var effect := ""
-		if "audio" in OS.get_cmdline_user_args(): effect = game.state.players[int(game.get_meta("slot"))].magic[0]
-		var target := 1 - int(game.get_meta("slot"))
-		lobby.send_action("roll", {"effect": effect, "target": target})
+		if "discard" in OS.get_cmdline_user_args() and not "audio" in OS.get_cmdline_user_args():
+			var hand: Array = game.state.players[slot].magic
+			var remaining := hand.size() - 1
+			lobby.send_action("discard_magic", {"card":hand[0]})
+			if not await wait_until(func(): return game.state.players[slot].magic.size() == remaining) or game.state.phase != "magic":
+				print("FAIL: discard must update the hand without rolling")
+				quit(1)
+				return
+		if "audio" in OS.get_cmdline_user_args(): effect = game.state.players[slot].magic[0]
+		lobby.send_action("roll", {"effect": effect, "target": 1 - slot})
 	if not await wait_until(func(): return game.state.phase == "move", 5):
 		print("FAIL: rolling")
 		quit(1)

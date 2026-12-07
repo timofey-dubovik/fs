@@ -15,6 +15,7 @@ const CARD_DESCRIPTIONS := {
 	"quicksand": "Entering it ends your movement for this turn.",
 	"meadow": "Costs 1 point to enter, then grants 1 point.",
 	"bridge": "Covers a pit or quicksand tile. Cross it for 1 point.",
+	"wasteland": "Costs 2 movement points to enter.",
 	"forest": "Covers 2×2 tiles. Other players cannot see your position while you are inside.",
 	"haste": "Gain 2 movement points.",
 	"jump": "Jump one pit this turn, or gain 1 movement point.",
@@ -22,13 +23,18 @@ const CARD_DESCRIPTIONS := {
 	"slow": "Choose an opponent. They lose 2 points from their next roll.",
 	"dual wielding": "Rare. Roll an extra die and add both results.",
 	"telekinesis": "Target an obstacle up to 3 tiles ahead or behind you in your lane. Push it one tile toward the finish, then roll.",
+	"nuke": "Rare. Turn any tile into Wasteland, including Stone, Pit, or Quicksand, then roll. Wasteland costs 2 points to enter.",
 }
 const COLORS := [Color("ff6b76"), Color("69b8ff"), Color("70dfa6"), Color("ffc66d")]
 const BOARD = preload("res://scripts/board.gd")
 const TERRAIN_CARD = preload("res://scripts/terrain_card.gd")
 const DIE = preload("res://scripts/die.gd")
+const ENCOUNTERS = preload("res://scripts/encounters.gd")
+const MONSTER_PORTRAIT = preload("res://scripts/monster_portrait.gd")
+const COMBAT_HEARTS = preload("res://scripts/combat_hearts.gd")
 
 var state := {}
+var shown_encounter_notice := 0
 var last_drawn_phase := ""
 var fit_track := false
 var track_scroll: ScrollContainer
@@ -227,7 +233,8 @@ func start_game(rules: Dictionary = {}) -> void:
 	track_scroll_offset = 0
 	track_scroll_ready = false
 	track_panel = null
-	state = {"phase":"guess", "players":[], "terrain":{}, "terrain_anchors":{}, "bridge_base":{}, "placed_this_turn":{}, "terrain_deck":RUN_RULES.shuffled_deck(rules, "terrain"), "magic_deck":RUN_RULES.shuffled_deck(rules, "magic"), "terrain_discard":[], "magic_discard":[], "guesses":{}, "order":[], "index":0, "round":1, "points":0, "effect":"", "jumped":false, "message":"Choose a number from 1 to 100.", "log":[], "rolls":[[], [], [], []]}
+	state = {"phase":"guess", "players":[], "terrain":{}, "terrain_anchors":{}, "bridge_base":{}, "placed_this_turn":{}, "monsters":{}, "monster_health":{}, "encounter":{}, "terrain_deck":RUN_RULES.shuffled_deck(rules, "terrain"), "magic_deck":RUN_RULES.shuffled_deck(rules, "magic"), "terrain_discard":[], "magic_discard":[], "guesses":{}, "order":[], "index":0, "round":1, "points":0, "effect":"", "jumped":false, "message":"Choose a number from 1 to 100.", "log":[], "rolls":[[], [], [], []]}
+	shown_encounter_notice = 0
 	for i in range(peers.size()):
 		var player := {"x":0, "y":i, "terrain":[], "magic":[], "placement":"", "slow":0, "activity": ["Waiting to place terrain"], "last_activity": []}
 		for kind in RUN_RULES.CARDS:
@@ -303,7 +310,7 @@ func log_turn(p: int, won := false) -> void:
 	var summary := PackedStringArray()
 	if player.placement != "": summary.append(player.placement.capitalize())
 	var roll := "+".join(state.rolls[p].map(func(n): return str(n)))
-	var magic_label: String = {"":"", "haste":"+2 Haste", "bonus":"+1 Jump", "jump":" Jumped" if state.jumped else " Jump", "agility":" Agility", "slow":" Slow: " + str(state.get("slow_target_name", "")), "dual wielding":" Dual", "telekinesis":" Telekinesis"}[state.effect]
+	var magic_label: String = {"":"", "haste":"+2 Haste", "bonus":"+1 Jump", "jump":" Jumped" if state.jumped else " Jump", "agility":" Agility", "slow":" Slow: " + str(state.get("slow_target_name", "")), "dual wielding":" Dual", "telekinesis":" Telekinesis", "nuke":" Nuke"}[state.effect]
 	var penalty: int = state.get("roll_penalty", 0)
 	summary.append("Rolled " + roll + magic_label + (" −%d" % penalty if penalty > 0 else ""))
 	if state.get("in_quicksand", false): summary.append("Quicksand")
@@ -340,7 +347,7 @@ func route_exists(x: int, y: int, terrain: Dictionary) -> bool:
 func place(p: int, card: String, x: int, y: int) -> bool:
 	if card not in TERRAIN or card not in state.players[p].terrain: return false
 	var cells := BOARD.placement_cells(card, Vector2i(x, y))
-	if not change_terrain(card, cells): return false
+	if not change_terrain(card, cells, [], true): return false
 	for cell in cells:
 		state.placed_this_turn[key(cell.x, cell.y)] = p
 	state.players[p].terrain.erase(card)
@@ -353,34 +360,55 @@ func record_sound(kind: String) -> void:
 	state.sound_seq = int(state.get("sound_seq", 0)) + 1
 	state.sound_event = kind
 
-func terrain_after_change(board_state: Dictionary, card: String, destination: Array[Vector2i], source: Array[Vector2i]) -> Dictionary:
-	if not BOARD.terrain_fits(board_state, card, destination, source): return {}
+func terrain_after_change(board_state: Dictionary, card: String, destination: Array[Vector2i], source: Array[Vector2i], replace := false) -> Dictionary:
+	if not BOARD.terrain_fits(board_state, card, destination, source, replace): return {}
 	if BOARD.terrain_occupied(board_state, source): return {}
 	var terrain: Dictionary = board_state.terrain.duplicate()
 	for cell in source:
 		terrain.erase(key(cell.x, cell.y))
 	for cell in destination:
 		terrain[key(cell.x, cell.y)] = card
+	if replace and card == "wasteland": return terrain
 	for player in board_state.players:
 		if player.x >= 0 and not route_exists(player.x, player.y, terrain): return {}
 	return terrain
 
-func change_terrain(card: String, destination: Array[Vector2i], source: Array[Vector2i] = []) -> bool:
-	var terrain := terrain_after_change(state, card, destination, source)
+func change_terrain(card: String, destination: Array[Vector2i], source: Array[Vector2i], replace := false) -> bool:
+	var terrain := terrain_after_change(state, card, destination, source, replace)
 	if terrain.is_empty(): return false
+	if replace:
+		for cell in destination:
+			if state.terrain_anchors.get(key(cell.x, cell.y)) != cell: continue
+			var remaining := BOARD.push_source(state, cell)
+			for replaced in destination:
+				remaining.erase(replaced)
+			for survivor in remaining:
+				state.terrain_anchors[key(survivor.x, survivor.y)] = remaining[0]
 	if card == "bridge":
 		var cell_key := key(destination[0].x, destination[0].y)
 		state.bridge_base[cell_key] = state.terrain[cell_key]
 	var owners := {}
+	var moved_monsters := {}
 	for cell in source:
 		var cell_key := key(cell.x, cell.y)
+		if state.monsters.has(cell_key):
+			moved_monsters[cell + Vector2i.RIGHT] = {"terrain":state.monsters[cell_key], "health":state.monster_health.get(cell_key)}
+			remove_monster(cell_key)
 		if state.placed_this_turn.has(cell_key):
 			owners[cell + Vector2i.RIGHT] = state.placed_this_turn[cell_key]
 			state.placed_this_turn.erase(cell_key)
 		state.terrain_anchors.erase(cell_key)
 	for cell in destination:
 		var cell_key := key(cell.x, cell.y)
-		if destination.size() > 1: state.terrain_anchors[cell_key] = destination[0]
+		if state.terrain.get(cell_key) != card: remove_monster(cell_key)
+		if moved_monsters.has(cell):
+			var monster: Dictionary = moved_monsters[cell]
+			state.monsters[cell_key] = monster.terrain
+			if monster.health != null: state.monster_health[cell_key] = monster.health
+		state.terrain_anchors.erase(cell_key)
+		state.placed_this_turn.erase(cell_key)
+		if card != "bridge": state.bridge_base.erase(cell_key)
+		if card in ["swamp", "forest"]: state.terrain_anchors[cell_key] = destination[0]
 		if owners.has(cell): state.placed_this_turn[cell_key] = owners[cell]
 	state.terrain = terrain
 	return true
@@ -389,8 +417,7 @@ func push_terrain(tile: Vector2i) -> bool:
 	var source := BOARD.push_source(state, tile)
 	if source.is_empty(): return false
 	var card: String = state.terrain[key(tile.x, tile.y)]
-	var destination := BOARD.placement_cells(card, source[0] + Vector2i.RIGHT)
-	return change_terrain(card, destination, source)
+	return change_terrain(card, BOARD.push_destination(source), source)
 
 func next_terrain() -> void:
 	state.index += 1
@@ -400,6 +427,8 @@ func next_terrain() -> void:
 
 func next_move() -> void:
 	var p := current_player()
+	state.encounter.clear()
+	spawn_monster(p)
 	state.last_move_meadow = false
 	log_turn(p)
 	var finish_text := "Stayed in place" if state.steps == 0 else "Moved %d step%s" % [state.steps, "" if state.steps == 1 else "s"]
@@ -427,6 +456,141 @@ func next_move() -> void:
 	state.effect = ""
 	state.points = 0
 
+func remove_monster(tile_key: String) -> void:
+	state.monsters.erase(tile_key)
+	state.monster_health.erase(tile_key)
+
+func monster_spawn_columns(x: int) -> Array:
+	return range(maxi(1, x - ENCOUNTERS.SPAWN_DISTANCE), mini(LENGTH - 1, x + ENCOUNTERS.SPAWN_DISTANCE + 1))
+
+func monster_spawn_chance(terrain: String, column: int) -> int:
+	var base: int = ENCOUNTERS.BY_TERRAIN[terrain].chance
+	for player in state.players:
+		if player.get("conceded", false): continue
+		var ahead: int = column - player.x
+		if ahead > 0 and ahead <= ENCOUNTERS.SPAWN_DISTANCE:
+			return mini(100, base + ENCOUNTERS.FORWARD_SPAWN_BONUS)
+	return base
+
+func spawn_monster(p: int) -> void:
+	var racer: Dictionary = state.players[p]
+	if racer.get("conceded", false): return
+	var candidates: Array[Vector2i] = []
+	for x in monster_spawn_columns(racer.x):
+		for y in range(BOARD.LANES):
+			var tile := Vector2i(x, y)
+			var tile_key := key(x, y)
+			var terrain: String = state.terrain.get(tile_key, "")
+			if terrain in ENCOUNTERS.BY_TERRAIN and not state.monsters.has(tile_key) and not BOARD.terrain_occupied(state, [tile]):
+				candidates.append(tile)
+	if candidates.is_empty(): return
+	var tile: Vector2i = candidates.pick_random()
+	var tile_key := key(tile.x, tile.y)
+	var terrain: String = state.terrain[tile_key]
+	if randi_range(1, 100) <= monster_spawn_chance(terrain, tile.x):
+		state.monsters[tile_key] = terrain
+
+func relocate_racer(p: int, destination: Vector2i) -> void:
+	var player: Dictionary = state.players[p]
+	var source := key(player.x, player.y)
+	if state.terrain.get(source, "") == "cracked_ice":
+		state.terrain[source] = "pit"
+		remove_monster(source)
+	var landing := key(destination.x, destination.y)
+	if state.terrain.get(landing, "") == "ice": state.terrain[landing] = "cracked_ice"
+	player.x = destination.x
+	player.y = destination.y
+
+func retreat_tile(contact: Vector2i) -> Vector2i:
+	var preferred := contact + Vector2i.LEFT
+	var best := Vector2i(-1, -1)
+	var best_score := LENGTH * BOARD.LANES
+	for x in range(contact.x):
+		for y in range(BOARD.LANES):
+			var tile := Vector2i(x, y)
+			var score := 2 * (absi(x - preferred.x) + absi(y - preferred.y)) + int(y != preferred.y)
+			if score >= best_score or state.terrain.get(key(x, y), "") in ["stone", "pit", "cracked_ice"]: continue
+			if BOARD.terrain_occupied(state, [tile]): continue
+			best = tile
+			best_score = score
+	return best
+
+func destroy_random_card(p: int) -> String:
+	var player: Dictionary = state.players[p]
+	var size: int = player.terrain.size() + player.magic.size()
+	if size == 0: return ""
+	var index := randi_range(0, size - 1)
+	var hand: Array = player.terrain if index < player.terrain.size() else player.magic
+	if index >= player.terrain.size(): index -= player.terrain.size()
+	var card: String = hand[index]
+	hand.remove_at(index)
+	return card
+
+func grant_monster_reward(p: int, reward: Array) -> String:
+	var cards := PackedStringArray()
+	for kind in reward:
+		var hand: Array = state.players[p]["terrain" if kind == "bridge" else kind]
+		if hand.size() >= 99: continue
+		var card := "bridge" if kind == "bridge" else draw_card(kind)
+		if card == "": continue
+		hand.append(card)
+		cards.append(card.capitalize())
+	return ", ".join(cards)
+
+func resolve_encounter(p: int, action: String, roll: int) -> void:
+	var encounter: Dictionary = state.encounter
+	if encounter.has("result"): return
+	var monster: Dictionary = ENCOUNTERS.BY_TERRAIN[encounter.monster]
+	var rolls: Array = encounter.rolls
+	var contact := Vector2i(state.players[p].x, state.players[p].y)
+	var result := ""
+	var public_result := ""
+	var success := false
+	if action == "avoid":
+		if not ENCOUNTERS.can_avoid(encounter): return
+		encounter.avoid_roll = roll
+		if roll >= 4 + rolls.size():
+			result = "You avoided the %s and stayed on the tile." % monster.name
+			public_result = "avoided the monster"
+			success = true
+		else:
+			public_result = "failed to avoid the monster"
+			var card := destroy_random_card(p)
+			if card == "":
+				result = "You stayed on the tile and had no cards to lose."
+			else:
+				result = "The %s destroyed your %s card. You stayed on the tile." % [monster.name, card.capitalize()]
+	else:
+		rolls.append(roll)
+		if roll >= monster.target:
+			encounter.health -= 1
+			if encounter.health == 0:
+				remove_monster(encounter.tile)
+				var cards := grant_monster_reward(p, monster.reward)
+				result = "You defeated the %s. %s" % [monster.name, "Gained " + cards + "." if cards != "" else "No cards added."]
+				public_result = "won the fight"
+				success = true
+			else:
+				state.monster_health[encounter.tile] = encounter.health
+		if result == "":
+			if rolls.size() < ENCOUNTERS.FIGHT_ROLLS: return
+			var destination := retreat_tile(contact)
+			if destination.x >= 0:
+				relocate_racer(p, destination)
+				state.last_move_meadow = false
+			public_result = "was pushed back" if destination.x >= 0 else "lost the fight"
+			result = "You lost to the %s. %s" % [monster.name, "You were pushed back." if destination.x >= 0 else "There was no valid retreat tile."]
+	encounter.result = result
+	var notice_id: int = state.get("encounter_notice", {}).get("id", 0) + 1
+	state.encounter_notice = {"id":notice_id, "racer":p, "tile":contact, "text":"%s %s" % [BOARD.PLAYER_NAMES[p], public_result], "success":success}
+	if encounter.monster == "forest": state.encounter_notice.erase("tile")
+
+func finish_encounter(p: int) -> void:
+	state.encounter.clear()
+	state.phase = "move"
+	state.message = "%s finished a monster encounter." % BOARD.PLAYER_NAMES[p]
+	if state.points == 0: next_move()
+
 func track_step(start: Vector2i, direction: Vector2i, jump: bool) -> Dictionary:
 	var position := start + direction
 	if jump:
@@ -435,8 +599,11 @@ func track_step(start: Vector2i, direction: Vector2i, jump: bool) -> Dictionary:
 	if position.x < 0 or position.x >= LENGTH or position.y < 0 or position.y >= BOARD.LANES: return {}
 	var tile: String = state.terrain.get(key(position.x, position.y), "")
 	if tile in ["stone", "pit", "cracked_ice"]: return {}
-	var cost := 2 if tile in ["marsh", "swamp"] else 1
+	var cost := terrain_cost(tile)
 	return {"position":position, "cost":cost, "tile":tile, "dx":direction.x, "dy":direction.y, "jump":jump}
+
+func terrain_cost(tile: String) -> int:
+	return 2 if tile in ["marsh", "swamp", "wasteland"] else 1
 
 func movement_option(p: int, dx: int, dy: int, jump := false) -> Dictionary:
 	if absi(dx) > 1 or absi(dy) > 1 or (dx == 0 and dy == 0): return {}
@@ -478,12 +645,12 @@ func reachable_moves(player: int) -> Dictionary:
 			var tile_key := key(dest.x, dest.y)
 			var terrain: String = state.terrain.get(tile_key, "")
 			if terrain in ["stone", "pit", "cracked_ice"] or step.ice.has(tile_key): continue
-			var cost := 2 if terrain in ["marsh", "swamp"] else 1
+			var cost := terrain_cost(terrain)
 			var remaining: int = step.points - cost
 			if remaining < 0: continue
 			if terrain == "meadow": remaining += 1
 			reachable[dest] = true
-			if terrain == "quicksand" or dest.x == LENGTH - 1: continue
+			if terrain == "quicksand" or dest.x == LENGTH - 1 or state.monsters.has(tile_key): continue
 			var ice: Dictionary = step.ice.duplicate()
 			if terrain == "ice": ice[tile_key] = true
 			var ice_keys: Array = ice.keys()
@@ -524,9 +691,16 @@ func perform(p: int, action: String, data: Dictionary) -> void:
 			if place(p, str(data.get("card", "")), int(data.get("x", -1)), int(data.get("y", -1))):
 				state.message = "%s placed %s." % [BOARD.PLAYER_NAMES[p], data.card]
 				next_terrain()
-			else: state.message = "Illegal placement. Bridges need a pit or quicksand. Leave every racer a route." if data.get("card") == "bridge" else "Illegal placement. Choose empty tiles and leave every racer a route."
+			else: state.message = "Illegal placement. Bridges need a pit or quicksand. Leave every racer a route." if data.get("card") == "bridge" else "Illegal placement. Choose unoccupied tiles that can be replaced and leave every racer a route."
 	elif state.phase == "magic":
-		if p != current_player() or action != "roll": return
+		if p != current_player(): return
+		if action == "discard_magic":
+			var discarded := str(data.get("card", ""))
+			if discarded not in state.players[p].magic: return
+			discard_magic_card(p, discarded)
+			state.message = "%s discarded a magic card." % BOARD.PLAYER_NAMES[p]
+			return
+		if action != "roll": return
 		var effect := str(data.get("effect", ""))
 		var card := "jump" if effect in ["jump", "bonus"] else effect
 		var target := int(data.get("target", -1))
@@ -541,8 +715,13 @@ func perform(p: int, action: String, data: Dictionary) -> void:
 				if not push_terrain(tile):
 					state.message = "That obstacle cannot be pushed. Its destination must be clear and leave every racer a route."
 					return
-			state.players[p].magic.erase(card)
-			state.magic_discard.append(card)
+			elif effect == "nuke":
+				var x: Variant = data.get("x")
+				var y: Variant = data.get("y")
+				if not x is int or not y is int or not BOARD.is_track_tile(x, y) or not change_terrain("wasteland", [Vector2i(x, y)], [], true):
+					state.message = "Choose a tile on the track."
+					return
+			discard_magic_card(p, card)
 			record_sound("spell")
 		else:
 			record_sound("roll")
@@ -571,6 +750,14 @@ func perform(p: int, action: String, data: Dictionary) -> void:
 			state.message = "%s rolled %d; Slow −%d leaves no movement points. End your turn to continue." % [BOARD.PLAYER_NAMES[p], dice[0] + (dice[1] if dice.size() > 1 else 0) + bonus, state.roll_penalty]
 		if effect == "slow": state.message += " %s is slowed for their next roll." % state.slow_target_name
 		state.phase = "move"
+	elif state.phase == "encounter":
+		if p != current_player(): return
+		if state.encounter.has("result"):
+			if action == "continue_encounter": finish_encounter(p)
+			return
+		if action not in ["fight", "avoid"]: return
+		if action == "avoid" and not ENCOUNTERS.can_avoid(state.encounter): return
+		resolve_encounter(p, action, randi_range(1, 6))
 	elif state.phase == "move":
 		if p != current_player(): return
 		if action == "end":
@@ -583,13 +770,7 @@ func perform(p: int, action: String, data: Dictionary) -> void:
 			var ny: int = option.position.y
 			var destination := key(nx, ny)
 			var tile: String = option.tile
-			var source := key(pl.x, pl.y)
-			if state.terrain.get(source, "") == "cracked_ice":
-				state.terrain[source] = "pit"
-			if tile == "ice":
-				state.terrain[destination] = "cracked_ice"
-			pl.x = nx
-			pl.y = ny
+			relocate_racer(p, option.position)
 			record_sound("step")
 			if tile == "forest":
 				state.message = "%s is hidden in forest." % BOARD.PLAYER_NAMES[p]
@@ -618,7 +799,17 @@ func perform(p: int, action: String, data: Dictionary) -> void:
 				pl.last_activity = pl.activity.duplicate()
 				pl.completed_round = state.round
 				state.placed_this_turn.clear()
+			elif state.monsters.has(destination):
+				var monster_terrain: String = state.monsters[destination]
+				var health: int = state.monster_health.get(destination, ENCOUNTERS.hit_points(ENCOUNTERS.BY_TERRAIN[monster_terrain]))
+				state.encounter = {"tile":destination, "monster":monster_terrain, "health":health, "rolls":[]}
+				state.phase = "encounter"
+				state.message = "%s encountered a monster." % BOARD.PLAYER_NAMES[p]
 			elif state.points == 0: next_move()
+
+func discard_magic_card(p: int, card: String) -> void:
+	state.players[p].magic.erase(card)
+	state.magic_discard.append(card)
 
 func act(action: String, data := {}) -> void:
 	if is_instance_valid(lobby) and lobby.online:
@@ -632,8 +823,11 @@ func act(action: String, data := {}) -> void:
 func receive_state(s: Dictionary, assigned: int) -> void:
 	close_rules_editor()
 	if is_instance_valid(audio_settings): audio_settings.consume_game_state(s, state.is_empty())
-	if state.is_empty(): notice = ""
+	if state.is_empty():
+		notice = ""
+		shown_encounter_notice = s.get("encounter_notice", {}).get("id", 0)
 	if not state.is_empty() and state.phase == "won" and s.phase == "guess":
+		shown_encounter_notice = 0
 		last_drawn_phase = ""
 		track_scroll_ready = false
 		track_scroll_offset = 0
@@ -654,6 +848,7 @@ func state_for_seat(seat: int) -> Dictionary:
 			if player_in_forest(state.players[p]):
 				snapshot.players[p].x = -1
 				snapshot.players[p].y = -1
+	if state.phase == "encounter" and seat != current_player(): snapshot.erase("encounter")
 	return snapshot
 
 func publish() -> void:
@@ -664,14 +859,14 @@ func publish() -> void:
 		if is_instance_valid(audio_settings): audio_settings.update_race_controls()
 		set_meta("slot", peers.find(1))
 		show_game()
-	if not bot_scheduled and state.phase in ["guess", "terrain", "magic", "move"]:
+	if not bot_scheduled and state.phase in ["guess", "terrain", "magic", "move", "encounter"]:
 		bot_scheduled = true
 		get_tree().create_timer(0.65).timeout.connect(bot_step)
 
 func bot_step() -> void:
 	bot_scheduled = false
 	if not multiplayer.is_server() or state.is_empty(): return
-	if state.phase not in ["guess", "terrain", "magic", "move"]: return
+	if state.phase not in ["guess", "terrain", "magic", "move", "encounter"]: return
 	if state.phase == "guess":
 		if state.guesses.size() < state.guess_group.size(): return
 		resolve_guesses()
@@ -727,7 +922,21 @@ func bot_step() -> void:
 				if player_in_forest(racer): continue
 				if target < 0 or racer.x > state.players[target].x: target = opponent
 			if effect == "slow" and target < 0: target = (p + 1) % state.players.size()
-			perform(p, "roll", {"effect":effect, "target":target})
+			var roll_data := {"effect":effect, "target":target}
+			if effect == "" and target >= 0 and "nuke" in player.magic:
+				var rival: Dictionary = state.players[target]
+				var tile := Vector2i(rival.x + 1, rival.y)
+				var ground: String = state.terrain.get(key(tile.x, tile.y), "")
+				if (tile.y != player.y or rival.x > player.x) and ground in ["", "meadow", "bridge"] and BOARD.terrain_fits(state, "wasteland", [tile], [], true):
+					roll_data = {"effect":"nuke", "x":tile.x, "y":tile.y}
+			perform(p, "roll", roll_data)
+		elif state.phase == "encounter":
+			if state.encounter.has("result"):
+				perform(p, "continue_encounter", {})
+			else:
+				var monster: Dictionary = ENCOUNTERS.BY_TERRAIN[state.encounter.monster]
+				var can_avoid: bool = ENCOUNTERS.can_avoid(state.encounter)
+				perform(p, "avoid" if can_avoid and monster.target == 5 else "fight", {})
 		elif state.phase == "move":
 			var option := bot_move_option(p)
 			if option.is_empty():
@@ -998,7 +1207,7 @@ func show_turn_status(slot: int) -> void:
 	var status := HBoxContainer.new()
 	status.custom_minimum_size.y = 24
 	root.add_child(status)
-	var phase_title: String = {"guess":"TURN ORDER", "terrain":"PLACE TERRAIN", "magic":"ROLL & MAGIC", "move":"MOVE", "won":"RACE COMPLETE"}[state.phase]
+	var phase_title: String = {"guess":"TURN ORDER", "terrain":"PLACE TERRAIN", "magic":"ROLL & MAGIC", "move":"MOVE", "encounter":"MONSTER ENCOUNTER", "won":"RACE COMPLETE"}[state.phase]
 	var tint := Color("ffcf74")
 	if state.phase not in ["guess", "won"]:
 		var player := current_player()
@@ -1007,9 +1216,10 @@ func show_turn_status(slot: int) -> void:
 		phase_title = "%s  •  %s" % [phase_title, turn_owner]
 	var phase_badge := text_label(status, phase_title, 15, tint)
 	phase_badge.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	if state.phase == "move":
+	if state.phase in ["move", "encounter"]:
 		if state.get("last_move_meadow", false): text_label(status, "Meadow: −1 step +1 bonus", 14, Color("b9ef70"))
-		text_label(status, state.message if state.points == 0 else "%d MOVE POINT%s" % [state.points, "" if state.points == 1 else "S"], 17, tint)
+		var points := "%d MOVE POINT%s" % [state.points, "" if state.points == 1 else "S"]
+		text_label(status, state.message if state.points == 0 and state.phase == "move" else points, 17, tint)
 	else:
 		text_label(status, state.message, 14, Color("bed0e4"))
 
@@ -1051,15 +1261,15 @@ func show_hand(parent: Node, player: Dictionary, board, can_place_terrain: bool)
 	fan.custom_minimum_size = Vector2(cards.size() * 90 + 12 + gap, 112)
 	fan.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	center.add_child(fan)
-	var symbols := {"stone":"◆", "pit":"◉", "marsh":"≈", "swamp":"▦", "ice":"❄", "quicksand":"≋", "meadow":"✿", "bridge":"═", "forest":"▲", "telekinesis":"⇢", "haste":"»", "jump":"↑", "agility":"↗", "slow":"↓", "dual wielding":"⚄"}
-	var effects := {"marsh":"2 points", "swamp":"2 × 2", "ice":"Once", "quicksand":"Ends move", "meadow":"+1 point", "bridge":"Covers hazard", "forest":"2 × 2", "telekinesis":"Range ±3", "haste":"+2 points", "slow":"−2 next roll", "dual wielding":"+1 die"}
+	var symbols := {"stone":"◆", "pit":"◉", "marsh":"≈", "swamp":"▦", "ice":"❄", "quicksand":"≋", "meadow":"✿", "bridge":"═", "forest":"▲", "telekinesis":"⇢", "haste":"»", "jump":"↑", "agility":"↗", "slow":"↓", "dual wielding":"⚄", "nuke":"✹"}
+	var effects := {"marsh":"2 points", "swamp":"2 × 2", "ice":"Once", "quicksand":"Ends move", "meadow":"+1 point", "bridge":"Covers hazard", "forest":"2 × 2", "telekinesis":"Range ±3", "haste":"+2 points", "slow":"−2 next roll", "dual wielding":"+1 die", "nuke":"Rare"}
 	var i := 0
 	for card in cards:
 		var group_index := i if card in TERRAIN else i - terrain_count
 		var group_size := terrain_count if card in TERRAIN else spell_count
 		var spread := group_index - (group_size - 1) / 2.0
 		var accent: Color = BOARD.TERRAIN_COLORS.get(card, Color("d5b8ff"))
-		if card == "dual wielding": accent = Color("f7d283")
+		if card in ["dual wielding", "nuke"]: accent = Color("f7d283")
 		var face = TERRAIN_CARD.new()
 		face.tooltip_text = CARD_DESCRIPTIONS[card]
 		if can_place_terrain and card in TERRAIN:
@@ -1083,7 +1293,7 @@ func show_hand(parent: Node, player: Dictionary, board, can_place_terrain: bool)
 				var target_tile: Vector2i = board.spell_board_tile
 				clear_spell_drag(board)
 				if target < 0: return
-				if spell == "telekinesis": act("roll", {"effect":"telekinesis", "x":target_tile.x, "y":target_tile.y})
+				if spell in BOARD.TILE_SPELLS: act("roll", {"effect":spell, "x":target_tile.x, "y":target_tile.y})
 				elif spell == "slow": act("roll", {"effect":"slow", "target":target})
 				elif spell == "jump": choose_magic(spell, int(get_meta("slot", 0)))
 				else: act("roll", {"effect":spell}))
@@ -1125,8 +1335,8 @@ func show_hand(parent: Node, player: Dictionary, board, can_place_terrain: bool)
 
 func update_spell_drag(card: String, position: Vector2, board) -> void:
 	var slot: int = get_meta("slot", 0)
-	if card == "telekinesis" and board.spell_drag != card and magic_choice != card:
-		update_telekinesis_targets(board, board.game_state, slot)
+	if card in BOARD.TILE_SPELLS and board.tile_spell != card:
+		update_tile_spell_targets(board, board.game_state, slot, card)
 	board.update_spell_target(card, position)
 	spell_panel_target = -1
 	for p in range(player_panels.size()):
@@ -1143,38 +1353,24 @@ func update_spell_drag(card: String, position: Vector2, board) -> void:
 
 func clear_spell_drag(board) -> void:
 	board.clear_spell_target()
-	if magic_choice != "telekinesis":
-		board.push_range.clear()
-		board.push_targets.clear()
+	if board.tile_spell != magic_choice:
+		update_tile_spell_targets(board, board.game_state, int(get_meta("slot", 0)), magic_choice)
 	spell_panel_target = -1
 	for p in range(player_panels.size()):
 		if is_instance_valid(player_panels[p]):
 			player_panels[p].add_theme_stylebox_override("panel", player_panel_styles[p])
 
 func choose_magic(card: String, slot: int) -> void:
-	if card == "telekinesis":
+	if card in BOARD.TILE_SPELLS:
 		magic_choice = "" if magic_choice == card else card
 		show_game()
 		return
 	if magic_choice != "":
 		magic_choice = ""
 		show_game()
-	var modal := ColorRect.new()
-	modal.name = "SpellChoiceModal"
-	modal.color = Color(0.02, 0.05, 0.10, 0.72)
-	modal.mouse_filter = Control.MOUSE_FILTER_STOP
-	modal.z_index = 50
-	add_child(modal)
-	modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var center := CenterContainer.new()
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	modal.add_child(center)
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var content := panel_box(center, Color("1c2c3e"))
-	content.get_parent().custom_minimum_size.x = 400 if card != "slow" else 480
-	content.add_theme_constant_override("separation", 14)
-	text_label(content, card.to_upper(), 21, Color("ffcf74"))
-	text_label(content, CARD_DESCRIPTIONS[card], 15, Color("e6eef8"), true)
+	var dialog := magic_dialog("SpellChoiceModal", card.to_upper(), CARD_DESCRIPTIONS[card], 400 if card != "slow" else 480)
+	var modal: ColorRect = dialog.modal
+	var content: VBoxContainer = dialog.content
 	var choices := HBoxContainer.new()
 	choices.alignment = BoxContainer.ALIGNMENT_CENTER
 	choices.add_theme_constant_override("separation", 12)
@@ -1192,6 +1388,46 @@ func choose_magic(card: String, slot: int) -> void:
 	footer.alignment = BoxContainer.ALIGNMENT_END
 	content.add_child(footer)
 	button("Cancel", modal.queue_free, footer)
+
+func choose_magic_discard(slot: int) -> void:
+	if state.is_empty() or state.phase != "magic" or current_player() != slot: return
+	var hand: Array = state.players[slot].magic
+	if hand.is_empty() or has_node("DiscardMagicModal"): return
+	var dialog := magic_dialog("DiscardMagicModal", "DISCARD MAGIC", "Choose one card to discard. You can still play another card or roll.", 400)
+	var modal: ColorRect = dialog.modal
+	var content: VBoxContainer = dialog.content
+	for card in MAGIC:
+		var copies := hand.count(card)
+		if copies == 0: continue
+		var caption: String = card.capitalize()
+		if copies > 1: caption += " ×%d" % copies
+		var choice := button(caption, func():
+			modal.queue_free()
+			act("discard_magic", {"card":card}), content)
+		choice.custom_minimum_size.y = 36
+		choice.tooltip_text = CARD_DESCRIPTIONS[card]
+	var cancel := button("Cancel", modal.queue_free, content)
+	cancel.size_flags_horizontal = Control.SIZE_SHRINK_END
+	cancel.grab_focus.call_deferred()
+
+func magic_dialog(dialog_name: String, title: String, description: String, width: int) -> Dictionary:
+	var modal := ColorRect.new()
+	modal.name = dialog_name
+	modal.color = Color(0.02, 0.05, 0.10, 0.72)
+	modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	modal.z_index = 50
+	add_child(modal)
+	modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var center := CenterContainer.new()
+	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	modal.add_child(center)
+	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	var content := panel_box(center, Color("1c2c3e"))
+	content.get_parent().custom_minimum_size.x = width
+	content.add_theme_constant_override("separation", 14)
+	if title != "": text_label(content, title, 21, Color("ffcf74"))
+	if description != "": text_label(content, description, 15, Color("e6eef8"), true)
+	return {"modal": modal, "content": content}
 
 func ignore_mouse_input(node: Node) -> void:
 	if node is Control: node.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -1254,17 +1490,8 @@ func show_roll_overlay(slot: int) -> void:
 		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
 			modal.accept_event()
 			modal.queue_free())
-	var animation := modal.create_tween()
-	for tick in range(9):
-		animation.tween_callback(func():
-			for die in dice_nodes:
-				die.value = randi_range(1, 6)
-				die.queue_redraw())
-		animation.tween_interval(0.09)
+	var animation := animate_dice(modal, dice_nodes, values)
 	animation.tween_callback(func():
-		for i in range(dice_nodes.size()):
-			dice_nodes[i].value = values[i]
-			dice_nodes[i].queue_redraw()
 		var parts := PackedStringArray()
 		parts.append("Dice " + " + ".join(values.map(func(n): return str(n))))
 		if effect == "haste": parts.append("Haste +2")
@@ -1277,23 +1504,48 @@ func show_roll_overlay(slot: int) -> void:
 		animation.tween_interval(1.19)
 		animation.tween_callback(modal.queue_free)
 
+func animate_dice(owner_node: Control, dice_nodes: Array, values: Array) -> Tween:
+	var animation := owner_node.create_tween()
+	var cosmetic_rng := RandomNumberGenerator.new()
+	var roll_faces := func():
+		for die in dice_nodes:
+			die.value = cosmetic_rng.randi_range(1, 6)
+			die.queue_redraw()
+	roll_faces.call()
+	for tick in range(9):
+		animation.tween_callback(roll_faces)
+		animation.tween_interval(0.09)
+	animation.tween_callback(func():
+		for i in range(dice_nodes.size()):
+			dice_nodes[i].value = values[i]
+			dice_nodes[i].queue_redraw())
+	return animation
+
 func telekinesis_range(player: Dictionary) -> Array[Vector2i]:
 	var tiles: Array[Vector2i] = []
 	for x in range(maxi(0, player.x - TELEKINESIS_RANGE), mini(LENGTH, player.x + TELEKINESIS_RANGE + 1)):
 		if x != player.x: tiles.append(Vector2i(x, player.y))
 	return tiles
 
-func update_telekinesis_targets(board, visible_state: Dictionary, slot: int) -> void:
+func update_tile_spell_targets(board, visible_state: Dictionary, slot: int, spell: String) -> void:
+	board.tile_spell = spell
+	board.push_range.clear()
+	board.spell_tiles.clear()
+	if spell == "nuke":
+		for x in range(LENGTH):
+			for y in range(BOARD.LANES):
+				board.spell_tiles[Vector2i(x, y)] = true
+		return
+	if spell != "telekinesis": return
 	var tiles := telekinesis_range(visible_state.players[slot])
 	board.push_range = tiles
-	board.push_targets.clear()
 	for tile in tiles:
 		var source := BOARD.push_source(visible_state, tile)
 		if source.is_empty(): continue
 		var card: String = visible_state.terrain[key(tile.x, tile.y)]
-		var destination := BOARD.placement_cells(card, source[0] + Vector2i.RIGHT)
-		if not terrain_after_change(visible_state, card, destination, source).is_empty():
-			board.push_targets[tile] = true
+		var destination := BOARD.push_destination(source)
+		if not terrain_after_change(visible_state, card, destination, source, false).is_empty():
+			board.spell_tiles[tile] = true
 
 func restore_track_position(scroller_id: int) -> void:
 	await get_tree().process_frame
@@ -1319,8 +1571,8 @@ func create_track(slot: int) -> void:
 	board_view.terrain_descriptions = CARD_DESCRIPTIONS
 	board_view.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	board_view.tile_clicked.connect(func(x, y):
-		if magic_choice == "telekinesis":
-			act("roll", {"effect":"telekinesis", "x":x, "y":y})
+		if magic_choice in BOARD.TILE_SPELLS:
+			act("roll", {"effect":magic_choice, "x":x, "y":y})
 		else:
 			act("place", {"card":selected, "x":x, "y":y}))
 	board_view.terrain_dropped.connect(func(card, x, y): act("place", {"card":card, "x":x, "y":y}))
@@ -1350,7 +1602,8 @@ func show_game() -> void:
 		track_scroll_ready = false
 		clear_ui()
 	var slot: int = get_meta("slot", 0)
-	var show_roll: bool = state.phase == "move" and current_player() == slot and last_drawn_phase != "move"
+	var new_movement_roll: bool = state.phase == "move" and last_drawn_phase not in ["move", "encounter"]
+	var show_roll: bool = new_movement_roll and current_player() == slot
 	var visible_state := state_for_seat(slot) if multiplayer.is_server() else state
 	var header := HBoxContainer.new()
 	root.add_child(header)
@@ -1392,7 +1645,7 @@ func show_game() -> void:
 		var live: bool = acting and state.phase == "move"
 		var phase_note := ""
 		if acting:
-			phase_note = {"terrain":"Choosing terrain", "magic":"Choosing a spell or roll", "move":"Moving", "won":"Winner"}.get(state.phase, "")
+			phase_note = {"terrain":"Choosing terrain", "magic":"Choosing a spell or roll", "move":"Moving", "encounter":"Facing a monster", "won":"Winner"}.get(state.phase, "")
 		var terrain: String = pl.activity[0]
 		var terrain_line := "Round %d  ·  %s" % [state.round, terrain]
 		if acting and state.phase == "terrain": terrain_line = "Round %d  ·  Choosing terrain" % state.round
@@ -1435,7 +1688,7 @@ func show_game() -> void:
 			var die = DIE.new()
 			die.value = result
 			dice_row.add_child(die)
-			if state.phase == "move" and last_drawn_phase != "move" and current_player() == p:
+			if new_movement_roll and current_player() == p:
 				die.pivot_offset = Vector2(14, 14)
 				die.scale = Vector2(0.64, 0.64)
 				die.create_tween().tween_property(die, "scale", Vector2.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
@@ -1455,11 +1708,7 @@ func show_game() -> void:
 	var can_move: bool = state.phase == "move" and current_player() == slot
 	board.move_options = available_moves(slot) if can_move else {}
 	board.reachable_tiles = reachable_moves(slot) if can_move else {}
-	if magic_choice == "telekinesis":
-		update_telekinesis_targets(board, visible_state, slot)
-	else:
-		board.push_range.clear()
-		board.push_targets.clear()
+	update_tile_spell_targets(board, visible_state, slot, magic_choice)
 	board.clear_card_target()
 	board.update_state(visible_state, current_player() if state.phase not in ["guess", "won"] else -1)
 	var follow_player: int = slot
@@ -1470,7 +1719,7 @@ func show_game() -> void:
 		follow_track.call_deferred(follow_x)
 	var body := HBoxContainer.new()
 	root.add_child(body)
-	var is_my_turn: bool = state.phase in ["terrain", "magic", "move"] and current_player() == slot
+	var is_my_turn: bool = state.phase in ["terrain", "magic", "move", "encounter"] and current_player() == slot
 	var action := panel_box(body, Color("273c48") if is_my_turn else Color("1c2c3e"))
 	action.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	if is_my_turn:
@@ -1504,12 +1753,230 @@ func show_game() -> void:
 	elif state.phase == "magic":
 		var turn_button := button("Roll without magic", func(): act("roll", {"effect":""}), controls)
 		turn_button.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		var discard_button := button("Discard magic", func(): choose_magic_discard(slot), controls, state.players[slot].magic.is_empty())
+		discard_button.custom_minimum_size.y = 36
 		if magic_choice == "telekinesis":
-			var hint := "Click an outlined obstacle to push it and roll." if not board.push_targets.is_empty() else "No obstacles can be pushed in range."
+			var hint := "Click an outlined obstacle to push it and roll." if not board.spell_tiles.is_empty() else "No obstacles can be pushed in range."
 			var guidance := text_label(hand, "3 tiles ahead or behind in your lane  ·  " + hint, 13, Color("e9bdff"), true)
 			guidance.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 			button("Cancel Telekinesis", func(): choose_magic("telekinesis", slot), controls)
+		elif magic_choice == "nuke":
+			var guidance := text_label(hand, "Click an outlined tile to turn it into Wasteland and roll.", 13, Color("e9bdff"), true)
+			guidance.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			button("Cancel Nuke", func(): choose_magic("nuke", slot), controls)
 	elif state.phase == "move":
 		var turn_button := button("End turn", func(): act("end"), controls)
 		turn_button.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	if show_roll: show_roll_overlay(slot)
+	refresh_encounter(slot)
+	var encounter_notice: Dictionary = visible_state.get("encounter_notice", {})
+	var notice_id: int = encounter_notice.get("id", 0)
+	if notice_id != shown_encounter_notice:
+		shown_encounter_notice = notice_id
+		if notice_id > 0 and encounter_notice.racer != slot: board.show_combat_notice(encounter_notice)
+
+func refresh_encounter(slot: int) -> void:
+	var previous := get_node_or_null("EncounterDialog")
+	var encounter: Dictionary = state.encounter if state.phase == "encounter" and current_player() == slot else {}
+	var previous_state: Dictionary = {} if previous == null else previous.get_meta("encounter_state", {})
+	if previous != null:
+		if previous_state == encounter and not previous.is_queued_for_deletion(): return
+		remove_child(previous)
+		previous.queue_free()
+	if encounter.is_empty(): return
+	var new_avoid := not previous_state.is_empty() and encounter.has("avoid_roll") and not previous_state.has("avoid_roll")
+	var new_fight: bool = not previous_state.is_empty() and encounter.rolls.size() > previous_state.rolls.size()
+	show_encounter(new_fight, new_avoid)
+
+func show_encounter(new_fight: bool, new_avoid: bool) -> void:
+	var encounter: Dictionary = state.encounter
+	var monster: Dictionary = ENCOUNTERS.BY_TERRAIN[encounter.monster]
+	var rolls: Array = encounter.rolls
+	var resolved := encounter.has("result")
+	var avoid_hint := "Avoid succeeds on %d+. A failed Avoid destroys one random card from your hand." % (4 + rolls.size())
+	var dialog := magic_dialog("EncounterDialog", "", "", 546)
+	var modal: ColorRect = dialog.modal
+	modal.set_meta("encounter_state", encounter.duplicate(true))
+	var content: VBoxContainer = dialog.content
+	var arena := HBoxContainer.new()
+	arena.add_theme_constant_override("separation", 18)
+	content.add_child(arena)
+	var portrait = MONSTER_PORTRAIT.new()
+	portrait.terrain = encounter.monster
+	arena.add_child(portrait)
+	var details := VBoxContainer.new()
+	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details.alignment = BoxContainer.ALIGNMENT_CENTER
+	details.add_theme_constant_override("separation", 5)
+	arena.add_child(details)
+	text_label(details, str(encounter.monster).capitalize(), 14, Color("a9bfd4"))
+	text_label(details, monster.name, 27, Color("ffcf74"))
+	var max_health := ENCOUNTERS.hit_points(monster)
+	var health: int = encounter.get("health", max_health)
+	var hit_landed: bool = new_fight and not rolls.is_empty() and rolls.back() >= monster.target
+	var monster_stats := HBoxContainer.new()
+	monster_stats.add_theme_constant_override("separation", 12)
+	details.add_child(monster_stats)
+	text_label(monster_stats, "Fight target %d+" % monster.target, 17, Color("e6eef8"))
+	text_label(monster_stats, "HP", 14, Color("a9bfd4"))
+	var monster_hearts = COMBAT_HEARTS.new()
+	monster_hearts.name = "MonsterHearts"
+	monster_hearts.total = max_health
+	monster_hearts.tint = Color("ffab7c")
+	monster_hearts.remaining = health + int(hit_landed)
+	monster_stats.add_child(monster_hearts)
+	text_label(details, "Reward · " + ENCOUNTERS.reward_description(monster.reward), 15, Color("b9e8ca"), true)
+	var was_avoid := encounter.has("avoid_roll")
+	var settled_value: int = encounter.avoid_roll if was_avoid else (rolls.back() if not rolls.is_empty() else 0)
+	var target: int = 4 + rolls.size() if was_avoid else monster.target
+	var succeeded := settled_value >= target
+	var rolling := new_fight or new_avoid
+	var fought := not rolls.is_empty()
+	var die: Control
+	var roll_readout: Label
+	var racer_hearts
+	var status_stack: MarginContainer
+	var outcome: VBoxContainer
+	var misses := rolls.filter(func(value): return value < monster.target).size()
+	if was_avoid and not succeeded: misses += 1
+	var racer_health := ENCOUNTERS.FIGHT_ROLLS - misses
+	if fought or was_avoid:
+		var roll_number := rolls.size() + int(was_avoid)
+		var dice_panel := panel_box(content, Color("142434"))
+		dice_panel.add_theme_constant_override("separation", 9)
+		var dice_row := HBoxContainer.new()
+		dice_row.add_theme_constant_override("separation", 14)
+		dice_panel.add_child(dice_row)
+		die = add_encounter_die(dice_row, settled_value)
+		var roll_details := VBoxContainer.new()
+		roll_details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		roll_details.alignment = BoxContainer.ALIGNMENT_CENTER
+		dice_row.add_child(roll_details)
+		var roll_caption := "Avoid roll %d · %d+" % [roll_number, target] if was_avoid else "Fight roll %d of %d" % [roll_number, ENCOUNTERS.FIGHT_ROLLS]
+		text_label(roll_details, roll_caption, 14, Color("adc1d4"))
+		var outcome_text := "Escaped" if succeeded else "Caught"
+		if not was_avoid: outcome_text = "Hit" if succeeded else "Miss"
+		roll_readout = text_label(roll_details, "%d · %s" % [settled_value, outcome_text], 20, Color("b9e8ca") if succeeded else Color("ffbb9d"))
+		if fought:
+			var racer_meter := VBoxContainer.new()
+			racer_meter.alignment = BoxContainer.ALIGNMENT_CENTER
+			dice_row.add_child(racer_meter)
+			var racer_label := text_label(racer_meter, "Your hearts", 13, Color("a9bfd4"))
+			racer_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			racer_hearts = COMBAT_HEARTS.new()
+			racer_hearts.name = "RacerHearts"
+			racer_hearts.remaining = racer_health + int(rolling and not succeeded)
+			racer_meter.add_child(racer_hearts)
+		dice_panel.add_child(HSeparator.new())
+		status_stack = MarginContainer.new()
+		dice_panel.add_child(status_stack)
+		outcome = VBoxContainer.new()
+		status_stack.add_child(outcome)
+		if resolved:
+			text_label(outcome, encounter.result, 16, Color("e6eef8"), true)
+			var movement := "%d movement point%s left" % [state.points, "" if state.points == 1 else "s"] if state.points > 0 else "Your turn ends when you continue."
+			text_label(outcome, movement, 14, Color("a9bfd4"), true)
+		elif rolls.size() == 2:
+			text_label(outcome, "The third fight roll is required.", 15, Color("ffcf74"), true)
+		elif not ENCOUNTERS.can_avoid(encounter):
+			text_label(outcome, "The monster is wounded. Land one more hit to defeat it.", 15, Color("ffcf74"), true)
+		else:
+			text_label(outcome, avoid_hint, 14, Color("bed0e4"), true)
+	var actions := HBoxContainer.new()
+	actions.add_theme_constant_override("separation", 8)
+	content.add_child(actions)
+	var submit := func(choice: String):
+		for child in actions.get_children():
+			if child is Button: child.disabled = true
+		act(choice)
+	var primary: Button
+	var secondary: Button
+	if resolved:
+		primary = button("Continue", submit.bind("continue_encounter"), actions)
+	else:
+		primary = button("Fight", submit.bind("fight"), actions)
+		if ENCOUNTERS.can_avoid(encounter):
+			secondary = button("Avoid", submit.bind("avoid"), actions)
+			secondary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			if not fought:
+				text_label(content, avoid_hint, 13, Color("a9bfd4"), true)
+	primary.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	primary.custom_minimum_size.y = 42
+	for child in actions.get_children():
+		style_encounter_button(child, child == primary)
+		var alternate: Button = secondary if child == primary and secondary != null else primary
+		var focus_path: NodePath = child.get_path_to(alternate)
+		child.focus_next = focus_path
+		child.focus_previous = focus_path
+		child.set_focus_neighbor(SIDE_LEFT, focus_path)
+		child.set_focus_neighbor(SIDE_RIGHT, focus_path)
+		child.set_focus_neighbor(SIDE_TOP, NodePath("."))
+		child.set_focus_neighbor(SIDE_BOTTOM, NodePath("."))
+	if not rolling:
+		primary.grab_focus()
+		return
+	var primary_caption := primary.text
+	primary.text = "Avoid" if new_avoid else "Fight"
+	primary.disabled = true
+	if secondary != null:
+		secondary.disabled = true
+		secondary.hide()
+	var final_readout := roll_readout.text
+	var final_color := roll_readout.get_theme_color("font_color")
+	roll_readout.text = "Rolling…"
+	roll_readout.add_theme_color_override("font_color", Color("ffcf74"))
+	outcome.modulate.a = 0.0
+	var action_text := text_label(status_stack, "Trying to slip past the %s…" % monster.name if new_avoid else "Striking the %s…" % monster.name, 15, Color("ffcf74"), true)
+	action_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	if is_instance_valid(audio_settings): audio_settings.play_effect("roll")
+	var animation := animate_dice(modal, [die], [settled_value])
+	animation.tween_callback(func():
+		roll_readout.text = final_readout
+		roll_readout.add_theme_color_override("font_color", final_color)
+		monster_hearts.remaining = health
+		if racer_hearts != null: racer_hearts.remaining = racer_health
+		outcome.modulate.a = 1.0
+		action_text.hide()
+		primary.text = primary_caption
+		primary.disabled = false
+		if secondary != null:
+			secondary.show()
+			secondary.disabled = false
+		primary.grab_focus()
+		if hit_landed:
+			var impact: Tween = portrait.create_tween()
+			impact.tween_property(portrait, "recoil", Vector2(9, -3), 0.07)
+			impact.parallel().tween_property(portrait, "modulate", Color("ff987f"), 0.07)
+			impact.chain().tween_property(portrait, "recoil", Vector2.ZERO, 0.22)
+			impact.parallel().tween_property(portrait, "modulate", Color.WHITE, 0.22))
+
+func add_encounter_die(parent: Control, value: int) -> Control:
+	var wrapper := Control.new()
+	wrapper.custom_minimum_size = Vector2(56, 56)
+	wrapper.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	parent.add_child(wrapper)
+	var die = DIE.new()
+	die.name = "CombatDie"
+	die.value = value
+	die.scale = Vector2(2, 2)
+	wrapper.add_child(die)
+	return die
+
+func style_encounter_button(choice: Button, primary: bool) -> void:
+	var base := StyleBoxFlat.new()
+	base.bg_color = Color("ffcf74") if primary else Color("293e52")
+	base.set_corner_radius_all(6)
+	var focused: StyleBoxFlat = base.duplicate()
+	focused.bg_color = Color("ffe3a8") if primary else Color("41617b")
+	var disabled: StyleBoxFlat = base.duplicate()
+	disabled.bg_color = Color("233348")
+	choice.add_theme_stylebox_override("normal", base)
+	choice.add_theme_stylebox_override("hover", focused)
+	choice.add_theme_stylebox_override("pressed", focused)
+	choice.add_theme_stylebox_override("disabled", disabled)
+	choice.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
+	var ink := Color("182434") if primary else Color("e6eef8")
+	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
+		choice.add_theme_color_override(color_name, ink)
+	choice.focus_entered.connect(func(): choice.add_theme_stylebox_override("normal", focused))
+	choice.focus_exited.connect(func(): choice.add_theme_stylebox_override("normal", base))
