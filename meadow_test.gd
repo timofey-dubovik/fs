@@ -7,7 +7,7 @@ func run_test() -> void:
 	var game = load("res://main.tscn").instantiate()
 	root.add_child(game)
 	await process_frame
-	game.start_game()
+	game.start_game({}, false)
 	game.state.order = [0, 1, 2, 3]
 	game.state.index = 0
 	game.state.phase = "move"
@@ -48,7 +48,7 @@ func run_test() -> void:
 	game.show_game()
 	var feedback_found := false
 	for item in game.root.find_children("*", "Label", true, false):
-		if "Meadow: −1 step +1 bonus" in item.text: feedback_found = true
+		if "✿  +1" in item.text and "Meadow: −1 step +1 bonus" in item.tooltip_text: feedback_found = true
 	if not feedback_found:
 		push_error("The movement display must explain the meadow refund")
 		quit(1)
@@ -80,7 +80,7 @@ func run_test() -> void:
 		push_error("A meadow does not allow movement without a point to spend")
 		quit(1)
 		return
-	game.start_game()
+	game.start_game({}, false)
 	game.peers = [1, 0, 0, 0]
 	game.state.order = [1, 0, 2, 3]
 	game.state.index = 0

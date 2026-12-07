@@ -27,7 +27,7 @@ func verify_host_rules(lobby) -> bool:
 	if not is_instance_valid(editor): return false
 	editor.preset_buttons.Tiny.pressed.emit()
 	editor.commit_button.pressed.emit()
-	if not await wait_until(func(): return lobby.room.rules.terrain.forest.copies == 4 and lobby.room.rules.magic.haste.copies == 2):
+	if not await wait_until(func(): return lobby.room.rules.terrain.forest.copies == 3 and lobby.room.rules.magic.haste.copies == 2):
 		print("FAIL: host deck preset was not saved")
 		return false
 	lobby._open_rules_editor()
@@ -150,6 +150,21 @@ func run() -> void:
 			print("FAIL: race did not deal the configured starting hand")
 			quit(1)
 			return
+	var slot: int = game.get_meta("slot")
+	var race := "gnome" if is_host else "elf"
+	if game.state.phase != "character":
+		print("FAIL: character selection before guessing")
+		quit(1)
+		return
+	lobby.send_action("character", {"race":race, "specialty":"wizard"})
+	if not await wait_until(func(): return game.state.phase == "guess"):
+		print("FAIL: character selection synchronization")
+		quit(1)
+		return
+	if game.state.players[slot].race != race or game.state.players[slot].mana != 4:
+		print("FAIL: chosen character stats")
+		quit(1)
+		return
 	lobby.send_action("guess", {"value":1 if is_host else 2})
 	if not await wait_until(func(): return game.state.phase != "guess", 6):
 		print("FAIL: action synchronization")
@@ -167,13 +182,12 @@ func run() -> void:
 		quit(1)
 		return
 	if game.state.phase == "magic" and game.current_player() == int(game.get_meta("slot")):
-		var slot: int = game.get_meta("slot")
 		var effect := ""
 		if "discard" in OS.get_cmdline_user_args() and not "audio" in OS.get_cmdline_user_args():
 			var hand: Array = game.state.players[slot].magic
 			var remaining := hand.size() - 1
 			lobby.send_action("discard_magic", {"card":hand[0]})
-			if not await wait_until(func(): return game.state.players[slot].magic.size() == remaining) or game.state.phase != "magic":
+			if not await wait_until(func(): return game.state.players[slot].magic.size() == remaining and game.state.players[slot].rerolls == 1) or game.state.phase != "magic":
 				print("FAIL: discard must update the hand without rolling")
 				quit(1)
 				return

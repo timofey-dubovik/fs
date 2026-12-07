@@ -7,7 +7,7 @@ func run_test() -> void:
 	var game = load("res://main.tscn").instantiate()
 	root.add_child(game)
 	await process_frame
-	game.start_game()
+	game.start_game({}, false)
 	game.state.players[0].x = 0
 	game.state.players[0].y = 0
 	game.state.points = 6
@@ -31,7 +31,7 @@ func run_test() -> void:
 		push_error("Movement range must include a legal jump over a pit.")
 		quit(1)
 		return
-	game.start_game()
+	game.start_game({}, false)
 	# A Slow penalty can reduce Jump's roll to zero; the player must see it.
 	game.state.order = [0, 1, 2, 3]
 	game.state.index = 0
@@ -50,6 +50,7 @@ func run_test() -> void:
 		return
 	game.start_game()
 	var slot: int = game.peers.find(1)
+	game.perform(slot, "character", {"race":"gnome", "specialty":"brawler"})
 	game.perform(slot, "guess", {"value": 50})
 	var steps := 0
 	while game.state.phase != "won" and steps < 5000:
@@ -66,7 +67,7 @@ func run_test() -> void:
 			if game.state.phase == "terrain": game.perform(slot, "skip", {})
 			elif game.state.phase == "magic": game.perform(slot, "roll", {"effect":""})
 			elif game.state.phase == "encounter":
-				game.perform(slot, "continue_encounter" if game.state.encounter.has("result") else "fight", {})
+				game.perform(slot, "continue_encounter" if game.state.encounter.has("result") else game.state.encounter.step, {})
 			elif game.state.phase == "move":
 				var player = game.state.players[slot]
 				var path = game.bot_path(player.x, player.y)

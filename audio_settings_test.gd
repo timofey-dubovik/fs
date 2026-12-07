@@ -50,7 +50,7 @@ func run_test() -> void:
 		quit(1)
 		return
 	audio._input(esc)
-	game.start_game()
+	game.start_game({}, false)
 	if not audio.is_settings_open() or not audio.exit_button.visible or audio.exit_button.text != "End run":
 		push_error("Settings did not retain the solo exit control")
 		quit(1)

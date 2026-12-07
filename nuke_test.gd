@@ -14,7 +14,7 @@ func run_test() -> void:
 	var game = load("res://main.tscn").instantiate()
 	root.add_child(game)
 	await process_frame
-	game.start_game()
+	game.start_game({}, false)
 	game.peers = [1, 0, 0, 0]
 	game.set_meta("slot", 0)
 	game.state.order = [0, 1, 2, 3]
@@ -23,6 +23,7 @@ func run_test() -> void:
 	game.state.players[0].y = 0
 	game.state.players[0].terrain = ["forest", "marsh", "bridge"]
 	game.state.players[0].magic = ["nuke"]
+	game.state.players[0].mana = 3
 	game.state.terrain = {"1,1":"stone", "2,1":"pit", "3,1":"quicksand", "4,1":"cracked_ice", "7,0":"meadow"}
 
 	check(game.RUN_RULES.defaults().magic.nuke.copies == 1, "Nuke should have one copy in the default deck")
@@ -63,9 +64,11 @@ func run_test() -> void:
 	check(game.state.players[0].x == 1 and game.state.points == 1, "Entering Wasteland must spend two points")
 
 	game.state.terrain["2,1"] = "pit"
+	game.state.boss.hp = 0
 	for tile in [Vector2i(1, 1), Vector2i(2, 1), Vector2i(3, 1), Vector2i(4, 1), Vector2i(0, 1), Vector2i(49, 0)]:
 		game.state.phase = "magic"
 		game.state.players[0].magic = ["nuke"]
+		game.state.players[0].mana = 3
 		game.perform(0, "roll", {"effect":"nuke", "x":tile.x, "y":tile.y})
 		check(game.state.phase == "move" and game.state.terrain.get(game.key(tile.x, tile.y)) == "wasteland", "Nuke should replace the terrain at %s" % tile)
 		var direction := Vector2i.LEFT if tile.x == 0 else Vector2i.RIGHT

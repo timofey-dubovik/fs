@@ -1,7 +1,20 @@
 extends RefCounted
 
-const TERRAIN := ["stone", "marsh", "pit", "swamp", "ice", "quicksand", "meadow", "bridge", "forest"]
-const MAGIC := ["haste", "jump", "agility", "slow", "dual wielding", "telekinesis", "nuke"]
+const TERRAIN := ["stone", "marsh", "pit", "swamp", "ice", "quicksand", "meadow", "bridge", "forest", "cursed ground", "graveyard", "snow"]
+const MAGIC := ["haste", "jump", "agility", "slow", "dual wielding", "telekinesis", "nuke", "horse", "wormhole"]
+const SPELL_COST := {"haste":2, "jump":2, "agility":1, "slow":2, "dual wielding":3, "telekinesis":1, "nuke":3, "horse":1, "wormhole":3}
+const RACES := {
+	"human":"Trade three terrain cards for one random card.",
+	"elf":"Cross two consecutive forest tiles for one point. +1 damage in forest and meadow.",
+	"gnome":"Take one less damage. +1 damage against a monster with more current HP.",
+	"orc":"Marsh and swamp cost one point. −1 max mana. Break an adjacent stone to end your turn.",
+}
+const SPECIALTIES := {
+	"wizard":{"hp":8, "mana":4, "damage":2, "ability":""},
+	"brawler":{"hp":12, "mana":2, "damage":4, "ability":""},
+	"drunkard":{"hp":7, "mana":1, "damage":1, "ability":"Ordinary monsters ignore you."},
+	"rogue":{"hp":10, "mana":3, "damage":3, "ability":"Steal a random card and cap your movement this turn at one point."},
+}
 const CARDS := {"terrain": TERRAIN, "magic": MAGIC}
 const MAX_STARTING_CARDS := 99
 const MAX_COPIES := 240
@@ -30,7 +43,7 @@ static func deck_preset(name: String) -> Dictionary:
 		decks.terrain[TERRAIN[index]] = {"enabled": true, "copies": copies}
 	for card in MAGIC:
 		var copies: int = preset.dual_wielding_copies if card == "dual wielding" else preset.magic_copies
-		if card == "nuke": copies = 2 if name == "Extra large" else 1
+		if card in ["nuke", "wormhole"]: copies = 2 if name == "Extra large" else 1
 		decks.magic[card] = {"enabled": true, "copies": copies}
 	return decks
 

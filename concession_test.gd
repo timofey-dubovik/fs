@@ -7,14 +7,14 @@ func run_test() -> void:
 	var game = load("res://main.tscn").instantiate()
 	root.add_child(game)
 	await process_frame
-	game.start_game()
+	game.start_game({}, false)
 	game.concede_race()
 	if not game.state.is_empty() or game.notice != "Run ended. You lost.":
 		push_error("Solo end run did not return to the menu as a loss")
 		quit(1)
 		return
 	game.peers = [1, 0]
-	game.start_game()
+	game.start_game({}, false)
 	game.peers = [1, 0]
 	game.state.order = [0, 1]
 	game.state.players[1].conceded = true

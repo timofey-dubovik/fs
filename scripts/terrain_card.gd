@@ -21,9 +21,11 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	lifted_card = Control.new()
 	var cell := float(measure_tile.call())
-	lifted_card.size = Vector2.ONE * (cell - 1.0)
-	if terrain in ["swamp", "forest"]:
-		lifted_card.size += Vector2.ONE * cell
+	var footprint := Vector2i.ONE
+	if not is_spell:
+		for offset in BOARD.placement_cells(terrain, Vector2i.ZERO):
+			footprint = footprint.max(offset + Vector2i.ONE)
+	lifted_card.size = Vector2(footprint) * cell - Vector2.ONE
 	lifted_card.top_level = true
 	lifted_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	lifted_card.z_index = 20
@@ -41,16 +43,13 @@ func draw_obstacle_preview() -> void:
 	if is_spell:
 		lifted_card.draw_rect(preview_rect, accent.darkened(0.75))
 		lifted_card.draw_rect(preview_rect, accent, false, 2.0)
-		var icon: String = {"haste":"»", "jump":"↑", "agility":"↗", "slow":"↓", "dual wielding":"⚄", "telekinesis":"⇢", "nuke":"✹"}[terrain]
+		var icon: String = {"haste":"»", "jump":"↑", "agility":"↗", "slow":"↓", "dual wielding":"⚄", "telekinesis":"⇢", "nuke":"✹", "horse":"♞", "wormhole":"◎"}[terrain]
 		lifted_card.draw_string(ThemeDB.fallback_font, Vector2(8, preview_rect.size.y * 0.7), icon, HORIZONTAL_ALIGNMENT_LEFT, -1, int(preview_rect.size.y * 0.65), accent)
 		return
-	if terrain in ["swamp", "forest"]:
-		var cell := float(measure_tile.call())
-		for offset in BOARD.placement_cells(terrain, Vector2i.ZERO):
-			var rect := Rect2(Vector2(offset) * cell, Vector2.ONE * (cell - 1.0))
-			draw_preview_tile(rect, accent)
-	else:
-		draw_preview_tile(preview_rect, accent)
+	var cell := float(measure_tile.call())
+	for offset in BOARD.placement_cells(terrain, Vector2i.ZERO):
+		var rect := Rect2(Vector2(offset) * cell, Vector2.ONE * (cell - 1.0))
+		draw_preview_tile(rect, accent)
 
 func draw_preview_tile(rect: Rect2, accent: Color) -> void:
 	lifted_card.draw_rect(rect, accent.darkened(0.7))

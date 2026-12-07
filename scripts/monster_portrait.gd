@@ -22,14 +22,18 @@ func _draw() -> void:
 	draw_line(Vector2(-63, 42), Vector2(63, 42), Color("374352"), 1.0)
 	draw_set_transform(center + recoil, 0.0, scale_vector)
 	match terrain:
-		"meadow": draw_imp()
-		"marsh": draw_toad()
+		"marsh": draw_troll()
 		"forest": draw_wolf()
-		"swamp": draw_troll()
-		"ice": draw_mite()
-		"bridge": draw_goblin()
-		"quicksand": draw_lurker()
-		"wasteland": draw_golem()
+		"cursed ground": draw_goblin()
+		"boss": draw_golem()
+		_: draw_monster_symbol()
+
+func draw_monster_symbol() -> void:
+	var symbol: String = {"meadow":"✿", "swamp":"≈", "ice":"❄", "bridge":"⚔", "quicksand":"≋", "wasteland":"◌", "snow":"❅", "graveyard":"☠"}.get(terrain, "◆")
+	draw_circle(Vector2(0, -5), 43, Color("252e42"))
+	var font := ThemeDB.fallback_font
+	var width := font.get_string_size(symbol, HORIZONTAL_ALIGNMENT_LEFT, -1, 48).x
+	draw_string(font, Vector2(-width / 2.0, 13), symbol, HORIZONTAL_ALIGNMENT_LEFT, -1, 48, Color("d8d1ef"))
 
 func draw_imp() -> void:
 	var violet := Color("ad7bba")
