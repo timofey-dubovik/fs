@@ -438,9 +438,11 @@ func render() -> void:
 	ui_code = null
 	ui_chat = null
 	var header = game.panel_box(game.root, Color("213c46"))
-	game.text_label(header, "MULTIPLAYER", 30, Color("ffcf74"))
-	game.text_label(header, "Find a race or create a lobby for your friends.", 15, Color("bed0e4"))
-	game.text_label(header, "Press Esc for settings", 13, Color("bed0e4"))
+	var title_row := HBoxContainer.new()
+	header.add_child(title_row)
+	var title: Label = game.text_label(title_row, "Multiplayer" if room.is_empty() else "Waiting room", 30, Color("ffcf74"))
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	game.button("Settings", game.audio_settings.open_settings, title_row).tooltip_text = "Esc"
 	if not message.is_empty(): game.text_label(header, message, 15, Color("ffcf74"))
 	if not connected:
 		game.button("Back to main menu", func(): game.return_to_lobby(), header)
@@ -466,12 +468,13 @@ func _render_browser(columns: HBoxContainer) -> void:
 	var browse = game.panel_box(columns)
 	browse.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	browse.get_parent().size_flags_vertical = Control.SIZE_EXPAND_FILL
-	game.text_label(browse, "FIND A LOBBY", 21, Color("ffcf74"))
+	game.text_label(browse, "Find a lobby", 21, Color("ffcf74"))
 	game.text_label(browse, "Your display name", 14, Color("bed0e4"))
 	ui_name = _entry(browse, draft_name, "Display name", 24)
 	ui_name.text_changed.connect(func(value): draft_name = value)
 	game.text_label(browse, "Available lobbies", 16)
 	var list_scroll := ScrollContainer.new()
+	list_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	list_scroll.custom_minimum_size.y = 180
 	list_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	browse.add_child(list_scroll)
@@ -480,11 +483,13 @@ func _render_browser(columns: HBoxContainer) -> void:
 	list_scroll.add_child(list_box)
 	if listing.is_empty(): game.text_label(list_box, "No lobbies yet. Create one to get started.", 14, Color("bed0e4"), true)
 	for item in listing:
+		var item_box: VBoxContainer = game.panel_box(list_box, Color("172735"))
 		var row := HBoxContainer.new()
-		list_box.add_child(row)
-		var details = game.text_label(row, "%s  ·  %s/%s  ·  %s" % [item.name, item.count, item.capacity, "Private" if item.private else "Public"], 15)
-		details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		game.button("Full" if item.count >= item.capacity else "Join", func():
+		item_box.add_child(row)
+		game.compact_label(row, str(item.name), 16, Color("e6eef8"))
+		game.text_label(row, "%d/%d · %s" % [item.count, item.capacity, "Private" if item.private else "Public"], 14, Color("bed0e4"))
+		var join_label: String = "Full" if item.count >= item.capacity else ("Enter code" if item.private else "Join")
+		game.button(join_label, func():
 			if item.private:
 				selected_private_id = item.id
 				draft_code = ""
@@ -493,15 +498,17 @@ func _render_browser(columns: HBoxContainer) -> void:
 			else: _join(item.id, ""), row, item.count >= item.capacity)
 		if item.private and item.id == selected_private_id:
 			var code_row := HBoxContainer.new()
-			list_box.add_child(code_row)
-			ui_code = _entry(code_row, draft_code, "Enter invite code for " + str(item.name), 32)
+			item_box.add_child(code_row)
+			ui_code = _entry(code_row, draft_code, "Invite code", 32)
 			ui_code.text_changed.connect(func(value): draft_code = value)
 			ui_code.text_submitted.connect(func(_value): _join(item.id, draft_code))
 			game.button("Join with code", func(): _join(item.id, draft_code), code_row)
 	var create = game.panel_box(columns)
 	create.get_parent().custom_minimum_size.x = 330
 	create.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	game.text_label(create, "CREATE A LOBBY", 21, Color("ffcf74"))
+	create.get_parent().size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	create.add_theme_constant_override("separation", 8)
+	game.text_label(create, "Create a lobby", 21, Color("ffcf74"))
 	game.text_label(create, "Lobby name", 14, Color("bed0e4"))
 	ui_room_name = _entry(create, draft_room_name, "Funny Steps", 24)
 	ui_room_name.text_changed.connect(func(value): draft_room_name = value)
@@ -511,7 +518,7 @@ func _render_browser(columns: HBoxContainer) -> void:
 	ui_private.toggled.connect(func(value): draft_private = value)
 	create.add_child(ui_private)
 	game.text_label(create, "Private lobbies appear in the list but need an invite code to join.", 14, Color("bed0e4"), true)
-	game.button("Create lobby", func(): _save_name(); create_room.rpc_id(1, draft_room_name, 4, draft_private, display_name), create).custom_minimum_size.y = 42
+	game.primary_button("Create lobby", func(): _save_name(); create_room.rpc_id(1, draft_room_name, 4, draft_private, display_name), create).custom_minimum_size.y = 42
 	game.text_label(create, "Choose the number of racers in the waiting room.", 14, Color("bed0e4"), true)
 
 func _open_rules_editor() -> void:
@@ -524,12 +531,14 @@ func _open_rules_editor() -> void:
 func _render_waiting_room(columns: HBoxContainer) -> void:
 	var details = game.panel_box(columns)
 	details.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	game.text_label(details, "WAITING ROOM", 21, Color("ffcf74"))
 	game.text_label(details, str(room.name), 24)
 	game.text_label(details, "%s lobby  ·  %d / %d players" % ["Private" if not room.code.is_empty() else "Public", room.members.size(), room.capacity], 15, Color("bed0e4"))
 	if not room.code.is_empty():
-		game.text_label(details, "INVITE CODE", 14, Color("bed0e4"))
-		game.text_label(details, str(room.code), 23, Color("ffcf74"))
+		var invite := HBoxContainer.new()
+		details.add_child(invite)
+		game.text_label(invite, "Invite code  %s" % room.code, 18, Color("ffcf74"))
+		var copy: Button = game.button("Copy", func(): DisplayServer.clipboard_set(str(room.code)), invite)
+		copy.pressed.connect(func(): copy.text = "Copied")
 	game.text_label(details, "PLAYERS", 15, Color("ffcf74"))
 	for index in range(room.members.size()):
 		game.text_label(details, "●  " + str(room.members[index]) + ("  ·  Host" if index == 0 else ""), 16)
@@ -548,7 +557,7 @@ func _render_waiting_room(columns: HBoxContainer) -> void:
 		if room.has("rules"):
 			game.button("Edit run settings", _open_rules_editor, details).custom_minimum_size.y = 38
 			if not rules_problem.is_empty(): game.text_label(details, rules_problem, 14, Color("ffb39b"), true)
-		game.button("Start race", func(): start_race.rpc_id(1), details, not rules_problem.is_empty()).custom_minimum_size.y = 42
+		game.primary_button("Start race", func(): start_race.rpc_id(1), details, not rules_problem.is_empty()).custom_minimum_size.y = 42
 	else:
 		game.text_label(details, "Waiting for the host to start the race.", 15, Color("bed0e4"), true)
 	var chat_box = game.panel_box(columns)

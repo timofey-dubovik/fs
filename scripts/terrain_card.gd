@@ -9,26 +9,34 @@ const BOARD = preload("res://scripts/board.gd")
 
 var terrain := ""
 var is_spell := false
+var drag_as_card := false
 var measure_tile: Callable
 var lifted_card: Control
 var press_position: Vector2
 var card_moved := false
 
 func _gui_input(event: InputEvent) -> void:
+	if not terrain.is_empty() and not is_instance_valid(lifted_card) and event.is_action_pressed("ui_accept") and not event.is_echo():
+		accept_event()
+		card_clicked.emit(terrain)
+		return
 	if terrain.is_empty() or is_instance_valid(lifted_card) or not event is InputEventMouseButton:
 		return
 	if event.button_index != MOUSE_BUTTON_LEFT or not event.pressed:
 		return
 	lifted_card = Control.new()
-	var cell := float(measure_tile.call())
-	var footprint := Vector2i.ONE
-	if not is_spell:
-		for offset in BOARD.placement_cells(terrain, Vector2i.ZERO):
-			footprint = footprint.max(offset + Vector2i.ONE)
-	lifted_card.size = Vector2(footprint) * cell - Vector2.ONE
+	if drag_as_card:
+		lifted_card.size = size
+	else:
+		var cell := float(measure_tile.call())
+		var footprint := Vector2i.ONE
+		if not is_spell:
+			for offset in BOARD.placement_cells(terrain, Vector2i.ZERO):
+				footprint = footprint.max(offset + Vector2i.ONE)
+		lifted_card.size = Vector2(footprint) * cell - Vector2.ONE
 	lifted_card.top_level = true
 	lifted_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	lifted_card.z_index = 20
+	lifted_card.z_index = 80 if drag_as_card else 20
 	lifted_card.draw.connect(draw_obstacle_preview)
 	add_child(lifted_card)
 	self_modulate.a = 0.48
@@ -40,6 +48,11 @@ func _gui_input(event: InputEvent) -> void:
 func draw_obstacle_preview() -> void:
 	var preview_rect := Rect2(Vector2.ZERO, lifted_card.size)
 	var accent: Color = Color("d5b8ff") if is_spell else BOARD.TERRAIN_COLORS[terrain]
+	if drag_as_card:
+		lifted_card.draw_style_box(get_theme_stylebox("panel"), preview_rect)
+		BOARD.draw_terrain(lifted_card, terrain, Vector2(15, preview_rect.get_center().y), 8.0)
+		lifted_card.draw_string(get_theme_default_font(), Vector2(29, preview_rect.get_center().y + 4), terrain.capitalize(), HORIZONTAL_ALIGNMENT_LEFT, preview_rect.size.x - 32, 11, Color.WHITE)
+		return
 	if is_spell:
 		lifted_card.draw_rect(preview_rect, accent.darkened(0.75))
 		lifted_card.draw_rect(preview_rect, accent, false, 2.0)
@@ -80,7 +93,7 @@ func _notification(what: int) -> void:
 		cancel_drag()
 
 func move_lifted_card(canvas_position: Vector2) -> void:
-	var offset := Vector2.ONE * (float(measure_tile.call()) - 1.0) / 2.0
+	var offset := lifted_card.size * 0.5 if drag_as_card else Vector2.ONE * (float(measure_tile.call()) - 1.0) / 2.0
 	lifted_card.global_position = canvas_position - offset
 	drag_updated.emit(terrain, canvas_position)
 

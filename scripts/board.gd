@@ -32,6 +32,8 @@ var spell_tiles: Dictionary
 var tile_spell := ""
 var placing := false
 var accepts_terrain := false
+var selected_terrain := ""
+var hover_tile := Vector2i(-1, -1)
 var drag_target := Vector2i(-1, -1)
 var drag_terrain := ""
 var spell_target := -1
@@ -77,6 +79,7 @@ func _ready() -> void:
 	overlay.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	overlay.draw.connect(draw_overlay)
 	resized.connect(overlay.queue_redraw)
+	mouse_exited.connect(func(): set_hover_tile(Vector2i(-1, -1)))
 
 func resize_track() -> void:
 	if not large_tiles: return
@@ -140,6 +143,9 @@ func update_state(next_state: Dictionary, next_active_player: int) -> void:
 		queue_redraw()
 	elif monsters_changed or board_changed:
 		queue_redraw()
+	var pointer := get_global_mouse_position()
+	if not is_instance_valid(visible_area) or visible_area.get_global_rect().has_point(pointer):
+		set_hover_tile(tile_at(get_local_mouse_position()))
 	overlay.queue_redraw()
 
 func _draw() -> void:
@@ -170,7 +176,9 @@ func _draw() -> void:
 			elif tile.is_empty() and (x + 1) % 5 == 0:
 				draw_circle(rect.get_center(), 1.8, Color("86ad99"), true, -1, true)
 			if tile != "":
-				draw_terrain(self, tile, rect.get_center(), rect.size.x * 0.34)
+				var edge: Color = TERRAIN_COLORS[tile].lerp(color, 0.68)
+				draw_rect(rect.grow(-1.5), edge, false, 1.0)
+				draw_terrain(self, tile, rect.get_center(), rect.size.x * 0.37)
 			if not monster.is_empty(): draw_monster_glyph(rect, monster)
 			if has_boss: draw_rect(rect.grow(-2.0), Color("ff9e76"), false, 2.0)
 			if game_state.get("portals", {}).has(tile_key):
@@ -207,13 +215,25 @@ func draw_overlay() -> void:
 	else:
 		for cell_pos in terrain_flashes:
 			var flash: Color = TERRAIN_COLORS[terrain_flashes[cell_pos]]
-			flash.a = (1.0 - flash_progress) * 0.65
-			overlay.draw_rect(tile_rect(cell_pos), flash, false, 2.0)
+			var pop := 1.0 - flash_progress
+			var rect := tile_rect(cell_pos).grow(-3.0 * pop)
+			flash.a = pop * 0.34
+			overlay.draw_rect(rect, flash)
+			flash.a = pop * 0.95
+			overlay.draw_rect(rect, flash, false, 2.0 + pop * 2.0)
 	if drag_target.x >= 0:
 		for cell_pos in placement_cells(drag_terrain, drag_target):
 			var target_rect := tile_rect(cell_pos)
 			overlay.draw_rect(target_rect, Color(1.0, 0.79, 0.40, 0.22))
 			overlay.draw_rect(target_rect, Color("ffcf74"), false, 2.0)
+	elif placing and not selected_terrain.is_empty() and hover_tile.x >= 0:
+		var cells := placement_cells(selected_terrain, hover_tile)
+		var tint := Color("ffcf74") if terrain_fits(game_state, selected_terrain, cells, [], true) else Color("ff858f")
+		for cell_pos in cells:
+			if not is_track_tile(cell_pos.x, cell_pos.y): continue
+			var rect := tile_rect(cell_pos).grow(-2)
+			overlay.draw_rect(rect, Color(tint, 0.22))
+			overlay.draw_rect(rect, tint, false, 2.0)
 	if not hide_move_highlights:
 		for tile in reachable_tiles:
 			var rect := tile_rect(tile).grow(-1)
@@ -232,7 +252,7 @@ func draw_overlay() -> void:
 		overlay.draw_rect(tile_rect(tile), Color(0.82, 0.65, 1.0, 0.20))
 	for tile in spell_tiles:
 		var target_rect := tile_rect(tile).grow(-2)
-		if spell_drag == tile_spell and spell_board_tile == tile:
+		if (spell_drag == tile_spell and spell_board_tile == tile) or (spell_drag.is_empty() and hover_tile == tile):
 			overlay.draw_rect(target_rect, Color(0.91, 0.74, 1.0, 0.35))
 		overlay.draw_rect(target_rect, Color("e9bdff"), false, 3.0)
 	if not hide_move_highlights: draw_move_options()
@@ -291,10 +311,10 @@ func draw_move_options() -> void:
 		var stops: bool = option.tile == "quicksand"
 		var tint := Color("ffc47c") if stops else Color("87ffdb")
 		var fill := tint
-		fill.a = 0.34
+		fill.a = 0.57 if tile == hover_tile else 0.34
 		overlay.draw_rect(rect.grow(-1), fill)
 		overlay.draw_rect(rect.grow(-1), Color("102e2b"), false, 5.0)
-		overlay.draw_rect(rect.grow(-1), tint, false, 3.0)
+		overlay.draw_rect(rect.grow(-1), tint, false, 4.0 if tile == hover_tile else 3.0)
 		var font := ThemeDB.fallback_font
 		var marker := "!" if stops else ("♞" if option.cost == 0 else ("↗" if option.jump else str(option.cost)))
 		overlay.draw_rect(Rect2(rect.position + Vector2(4, 4), Vector2(16, 16)), Color("122a2c"))
@@ -365,78 +385,127 @@ func draw_player_icon(player: int, center: Vector2, font_size: int, canvas: Canv
 
 static func draw_terrain(canvas: CanvasItem, tile: String, center: Vector2, radius: float) -> void:
 	var accent: Color = TERRAIN_COLORS[tile]
+	var shade := accent.darkened(0.48)
+	var light := accent.lightened(0.43)
+	var stroke := maxf(1.0, radius * 0.075)
 	match tile:
 		"stone":
-			var left := center + Vector2(-0.94, 0.48) * radius
-			var peak := center + Vector2(-0.40, -0.86) * radius
-			var ridge := center + Vector2(0.42, -0.72) * radius
-			var right := center + Vector2(0.91, 0.56) * radius
-			var base := center + Vector2(-0.26, 0.82) * radius
-			canvas.draw_colored_polygon(PackedVector2Array([left, peak, ridge, right, base]), accent)
-			canvas.draw_colored_polygon(PackedVector2Array([peak, ridge, right, base]), accent.darkened(0.34))
+			terrain_oval(canvas, center + Vector2(0.05, 0.55) * radius, radius * Vector2(0.98, 0.27), Color("17252e"))
+			terrain_polygon(canvas, center, radius, [Vector2(-0.94, 0.48), Vector2(-0.58, -0.47), Vector2(0.02, -0.81), Vector2(0.58, -0.53), Vector2(0.76, 0.46), Vector2(0.08, 0.66)], accent)
+			terrain_polygon(canvas, center, radius, [Vector2(-0.58, -0.47), Vector2(0.02, -0.81), Vector2(0.58, -0.53), Vector2(-0.13, -0.25)], light)
+			terrain_polygon(canvas, center, radius, [Vector2(-0.13, -0.25), Vector2(0.58, -0.53), Vector2(0.76, 0.46), Vector2(0.08, 0.66)], shade)
+			terrain_polygon(canvas, center, radius, [Vector2(0.58, 0.54), Vector2(0.82, 0.22), Vector2(1, 0.62), Vector2(0.77, 0.75)], accent.lightened(0.15))
 		"pit":
-			canvas.draw_circle(center, radius * 0.9, accent, true, -1, true)
-			canvas.draw_circle(center, radius * 0.67, Color("311d26"), true, -1, true)
-			canvas.draw_arc(center, radius * 0.76, 0.2, 2.9, 14, accent.lightened(0.33), 1.0, true)
+			terrain_oval(canvas, center, radius * Vector2(1.0, 0.80), shade)
+			terrain_oval(canvas, center - Vector2(0, 0.08) * radius, radius * Vector2(0.88, 0.64), accent)
+			terrain_oval(canvas, center - Vector2(0, 0.07) * radius, radius * Vector2(0.68, 0.49), Color("22151c"))
+			terrain_line(canvas, center, radius, [Vector2(-0.75, 0.21), Vector2(-0.49, 0.46), Vector2(0.03, 0.57), Vector2(0.56, 0.37)], light, stroke)
 		"marsh", "swamp":
-			for y in [0.34, 0.78]:
-				draw_marsh_wave(canvas, center, radius, y, accent)
-			for x in [-0.56, 0.0, 0.56]:
-				canvas.draw_line(center + Vector2(x * 0.65, 0.26) * radius, center + Vector2(x, -0.58 if x != 0.0 else -0.95) * radius, accent, 1.3, true)
-			if tile == "swamp":
-				canvas.draw_circle(center + Vector2(0.47, -0.6) * radius, radius * 0.2, accent, true, -1, true)
+			var deep := tile == "swamp"
+			var water := Color("31594d") if deep else Color("3c6862")
+			terrain_oval(canvas, center + Vector2(0.03, 0.34) * radius, radius * Vector2(1.03, 0.50), water)
+			for ripple in [Vector2(-0.44, 0.42), Vector2(0.39, 0.63), Vector2(0.32, 0.13)]:
+				terrain_line(canvas, center + ripple * radius, radius, [Vector2(-0.24, 0), Vector2(0.24, 0)], accent.lightened(0.15), stroke)
+			for x in [-0.61, -0.29, 0.50]:
+				var base := Vector2(x, 0.37)
+				var tip := Vector2(x * 1.26, -0.63 + absf(x) * 0.45)
+				terrain_line(canvas, center, radius, [base, tip], light, stroke)
+				terrain_line(canvas, center, radius, [base - Vector2(0, 0.13), base + Vector2(0.22, -0.37)], accent, stroke)
+				if not deep: terrain_oval(canvas, center + tip * radius, radius * Vector2(0.08, 0.18), Color("c8a374"))
+			if deep:
+				terrain_polygon(canvas, center, radius, [Vector2(0.0, -0.1), Vector2(0.50, -0.23), Vector2(0.74, -0.04), Vector2(0.41, 0.06), Vector2(0.63, 0.22), Vector2(0.20, 0.27)], light)
 		"ice", "cracked_ice":
-			canvas.draw_colored_polygon(PackedVector2Array([center + Vector2(0, -1) * radius, center + Vector2(0.82, -0.25) * radius, center + Vector2(0.45, 0.84) * radius, center + Vector2(-0.54, 0.7) * radius, center + Vector2(-0.82, -0.30) * radius]), accent)
-			canvas.draw_line(center + Vector2(0, -0.83) * radius, center + Vector2(-0.44, 0.59) * radius, Color("e7fbff"), 1.4, true)
+			var rim := [Vector2(-0.92, -0.28), Vector2(-0.28, -0.82), Vector2(0.61, -0.65), Vector2(0.98, 0.14), Vector2(0.46, 0.74), Vector2(-0.47, 0.66)]
+			terrain_polygon(canvas, center + Vector2(0, 0.11) * radius, radius, rim, shade)
+			terrain_polygon(canvas, center, radius, rim, accent)
+			terrain_polygon(canvas, center, radius, [rim[0], rim[1], rim[2], Vector2(0.27, -0.10), Vector2(-0.42, 0.23)], light)
+			terrain_line(canvas, center, radius, [Vector2(-0.53, -0.25), Vector2(-0.15, -0.48)], Color("ecfcff"), stroke)
 			if tile == "cracked_ice":
-				canvas.draw_polyline(PackedVector2Array([center + Vector2(-0.82, -0.25) * radius, center + Vector2(-0.12, -0.18) * radius, center + Vector2(0.08, 0.34) * radius, center + Vector2(0.59, 0.50) * radius]), Color("233544"), 1.5, true)
+				var crack := Color("234c66")
+				terrain_line(canvas, center, radius, [rim[1], Vector2(-0.10, -0.21), Vector2(0.29, -0.13), Vector2(0.06, 0.20), rim[4]], crack, stroke * 1.5)
+				terrain_line(canvas, center, radius, [Vector2(0.06, 0.20), Vector2(-0.36, 0.44), rim[5]], crack, stroke)
 		"bridge":
-			for plank in range(-2, 3):
-				var offset := Vector2(plank * 0.36, 0) * radius
-				canvas.draw_rect(Rect2(center + offset - Vector2(0.15, 0.53) * radius, Vector2(0.3, 1.06) * radius), accent)
-			for rail in [-0.54, 0.54]:
-				var offset := Vector2(0, rail) * radius
-				canvas.draw_line(center + offset - Vector2.RIGHT * radius, center + offset + Vector2.RIGHT * radius, accent.lightened(0.35), 1.4, true)
+			terrain_oval(canvas, center, radius * Vector2(1.06, 0.73), Color("2e2229"))
+			for plank in range(6):
+				var rect := Rect2(center + Vector2(-0.99 + plank * 0.33, -0.45) * radius, Vector2(0.29, 0.9) * radius)
+				canvas.draw_rect(rect, accent if plank % 2 == 0 else accent.darkened(0.18))
+				if radius >= 12.0:
+					for rail in [-0.28, 0.28]:
+						canvas.draw_circle(rect.get_center() + Vector2(0, rail) * radius, radius * 0.045, shade, true, -1, true)
+			for rail in [-0.51, 0.51]:
+				terrain_line(canvas, center, radius, [Vector2(-1.04, rail), Vector2(1.02, rail)], light, stroke * 1.8)
 		"forest":
-			for tree in [Vector2(-0.47, 0.31), Vector2(0.47, 0.31), Vector2(0, -0.28)]:
-				var top: Vector2 = center + tree * radius
-				canvas.draw_line(top, top + Vector2.DOWN * radius * 0.48, Color("cc9a69"), 1.6, true)
-				canvas.draw_colored_polygon(PackedVector2Array([top - Vector2.DOWN * radius * 0.57, top + Vector2(-0.42, 0.2) * radius, top + Vector2(0.42, 0.2) * radius]), accent)
+			terrain_oval(canvas, center + Vector2(0, 0.57) * radius, radius * Vector2(1.04, 0.28), Color("16382e"))
+			for tree in [Vector2(-0.58, 0.45), Vector2(0.56, 0.5), Vector2(0.02, 0.66)]:
+				var base: Vector2 = center + tree * radius
+				var tall: bool = tree.y > 0.6
+				var scale := radius * (0.78 if tall else 0.57)
+				terrain_line(canvas, base, scale, [Vector2(0, 0.14), Vector2(0, -0.8)], Color("ae825b"), stroke * 1.35)
+				for level in range(2):
+					var y := -0.13 - level * 0.40
+					var polygon := [Vector2(-0.65 + level * 0.12, y), Vector2(0, y - 1.07), Vector2(0.65 - level * 0.12, y)]
+					terrain_polygon(canvas, base, scale, polygon, accent.darkened(0.16) if tall else shade.lightened(0.12))
+					terrain_polygon(canvas, base, scale, [polygon[0], polygon[1], Vector2(0, y)], light if tall else accent)
 		"quicksand":
-			for band in range(3):
-				var width := radius * (0.34 + band * 0.27)
-				var offset := Vector2(0, (band - 1) * 0.33 * radius)
-				canvas.draw_arc(center + offset, width, 0.12, PI - 0.12, 12, accent, 1.35, true)
+			for band in range(4):
+				var size := 1.02 - band * 0.22
+				var tint := shade.lerp(light, 0.68 - band * 0.17)
+				terrain_oval(canvas, center + Vector2(-0.05 * band, 0.20 - 0.10 * band) * radius, radius * Vector2(size, size * 0.54), tint)
+			terrain_line(canvas, center, radius, [Vector2(-0.70, 0.42), Vector2(-0.38, 0.54), Vector2(0.09, 0.54), Vector2(0.57, 0.37)], light, stroke)
+			terrain_line(canvas, center, radius, [Vector2(-0.28, -0.15), Vector2(-0.04, -0.18), Vector2(0.13, -0.07)], accent, stroke)
 		"cursed ground":
-			var rift := PackedVector2Array([Vector2(-0.29, -0.97), Vector2(0.4, -0.43), Vector2(0.03, -0.10), Vector2(0.34, 0.26), Vector2(-0.51, 0.94), Vector2(-0.17, 0.28), Vector2(-0.49, -0.11), Vector2(-0.06, -0.47)])
-			for i in range(rift.size()): rift[i] = center + rift[i] * radius
-			canvas.draw_colored_polygon(rift, accent)
-			canvas.draw_line(center + Vector2(0.10, 0.01) * radius, center + Vector2(0.82, -0.17) * radius, accent, maxf(1.0, radius * 0.10), true)
-			canvas.draw_line(center + Vector2(-0.17, 0.29) * radius, center + Vector2(-0.75, 0.17) * radius, accent, maxf(1.0, radius * 0.10), true)
+			var rift := [Vector2(-0.76, -0.78), Vector2(-0.09, -0.38), Vector2(-0.27, -0.02), Vector2(0.47, 0.24), Vector2(0.64, 0.82)]
+			terrain_line(canvas, center, radius, rift, Color("221833"), stroke * 3.5)
+			terrain_line(canvas, center, radius, rift, accent, stroke * 1.75)
+			terrain_line(canvas, center, radius, [Vector2(0.72, -0.72), Vector2(0.30, -0.31), rift[2], Vector2(-0.55, 0.43), Vector2(-0.89, 0.53)], accent, stroke)
+			canvas.draw_circle(center + Vector2(-0.29, -0.03) * radius, radius * 0.12, light, true, -1, true)
 		"graveyard":
-			canvas.draw_line(center - Vector2(0, radius), center + Vector2(0, radius), accent, maxf(1.0, radius * 0.3), true)
-			canvas.draw_line(center - Vector2(radius * 0.58, radius * 0.36), center + Vector2(radius * 0.58, -radius * 0.36), accent, maxf(1.0, radius * 0.3), true)
+			terrain_oval(canvas, center + Vector2(0, 0.60) * radius, radius * Vector2(1.02, 0.23), Color("282631"))
+			for grave in [Vector2(-0.64, 0.37), Vector2(0.62, 0.54), Vector2(-0.08, 0.63)]:
+				var origin: Vector2 = center + grave * radius
+				var size := radius * (1.0 if grave.y > 0.6 else 0.65)
+				var slab := [Vector2(-0.34, 0), Vector2(-0.34, -0.75), Vector2(-0.14, -0.98), Vector2(0.17, -0.98), Vector2(0.35, -0.70), Vector2(0.35, 0)]
+				terrain_polygon(canvas, origin + Vector2(0.11, 0.04) * radius, size, slab, shade)
+				terrain_polygon(canvas, origin, size, slab, accent)
+				terrain_line(canvas, origin, size, [Vector2(0, -0.75), Vector2(0, -0.33)], light, stroke)
+				terrain_line(canvas, origin, size, [Vector2(-0.15, -0.59), Vector2(0.15, -0.59)], light, stroke)
 		"snow":
-			for angle in range(3):
-				var axis := Vector2.RIGHT.rotated(angle * PI / 3.0) * radius
-				canvas.draw_line(center - axis, center + axis, accent, maxf(1.0, radius * 0.15), true)
+			terrain_oval(canvas, center + Vector2(0, 0.42) * radius, radius * Vector2(1.02, 0.40), Color("52758a"))
+			for ray in range(6):
+				var axis := Vector2.UP.rotated(ray * TAU / 6.0)
+				var side := axis.orthogonal()
+				terrain_line(canvas, center, radius, [Vector2.ZERO, axis * 0.95], light, stroke * 1.3)
+				terrain_line(canvas, center, radius, [axis * 0.75 + side * 0.22, axis * 0.49, axis * 0.75 - side * 0.22], light, stroke)
 		"wasteland":
-			var dust := accent.darkened(0.38)
-			canvas.draw_line(center + Vector2(-0.98, -0.28) * radius, center + Vector2(0.72, -0.28) * radius, dust, 1.2, true)
-			canvas.draw_line(center + Vector2(-0.68, 0.38) * radius, center + Vector2(1.0, 0.38) * radius, dust, 1.2, true)
-			canvas.draw_line(center + Vector2(-0.28, 0.66) * radius, center + Vector2(0.47, 0.66) * radius, dust, 1.0, true)
+			terrain_oval(canvas, center, radius * Vector2(0.99, 0.70), shade)
+			terrain_line(canvas, center, radius, [Vector2(-0.91, -0.19), Vector2(-0.33, -0.07), Vector2(-0.12, 0.24), Vector2(0.32, 0.09), Vector2(0.87, 0.41)], light, stroke)
+			terrain_line(canvas, center, radius, [Vector2(0.22, -0.65), Vector2(0.07, -0.43), Vector2(-0.33, -0.07)], accent, stroke)
+			terrain_line(canvas, center, radius, [Vector2(-0.12, 0.24), Vector2(-0.38, 0.71)], accent, stroke)
 		"meadow":
-			for x in [-0.65, 0.0, 0.65]:
-				var base := center + Vector2(x, 0.7) * radius
-				canvas.draw_line(base, base + Vector2(-0.25, -0.65) * radius, accent, 1.6, true)
-				canvas.draw_line(base, base + Vector2(0.2, -0.85) * radius, accent, 1.6, true)
-			canvas.draw_circle(center + Vector2(0.05, -0.65) * radius, radius * 0.18, Color("fff1a3"), true, -1, true)
+			terrain_oval(canvas, center + Vector2(0, 0.54) * radius, radius * Vector2(1.02, 0.34), shade)
+			for flower in [Vector2(-0.57, -0.24), Vector2(0.62, -0.13), Vector2(0, -0.56)]:
+				var head: Vector2 = center + flower * radius
+				terrain_line(canvas, center, radius, [flower * Vector2(0.8, 0) + Vector2(0, 0.69), flower], accent, stroke)
+				for petal in range(5):
+					var offset := Vector2.UP.rotated(petal * TAU / 5.0) * radius * 0.15
+					canvas.draw_circle(head + offset, radius * 0.10, Color("fff1b0"), true, -1, true)
+				canvas.draw_circle(head, radius * 0.10, Color("e4a34d"), true, -1, true)
 
-static func draw_marsh_wave(canvas: CanvasItem, center: Vector2, radius: float, y: float, color: Color) -> void:
+static func terrain_polygon(canvas: CanvasItem, center: Vector2, radius: float, shape: Array, tint: Color) -> void:
 	var points := PackedVector2Array()
-	for point in [Vector2(-0.92, y), Vector2(-0.32, y + 0.14), Vector2(0.23, y - 0.13), Vector2(0.90, y)]:
-		points.append(center + point * radius)
-	canvas.draw_polyline(points, color, 1.25, true)
+	for point in shape: points.append(center + point * radius)
+	canvas.draw_colored_polygon(points, tint)
+
+static func terrain_line(canvas: CanvasItem, center: Vector2, radius: float, shape: Array, tint: Color, width: float) -> void:
+	var points := PackedVector2Array()
+	for point in shape: points.append(center + point * radius)
+	canvas.draw_polyline(points, tint, width, true)
+
+static func terrain_oval(canvas: CanvasItem, center: Vector2, size: Vector2, tint: Color) -> void:
+	var points := PackedVector2Array()
+	for segment in range(20):
+		points.append(center + Vector2.RIGHT.rotated(segment * TAU / 20.0) * size)
+	canvas.draw_colored_polygon(points, tint)
 
 func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT:
@@ -449,26 +518,37 @@ func _gui_input(event: InputEvent) -> void:
 		else:
 			if not pan_pressed: return
 			pan_pressed = false
-			mouse_default_cursor_shape = Control.CURSOR_ARROW
 			if not pan_dragging:
 				if move_options.has(pan_click_tile):
 					move_clicked.emit(move_options[pan_click_tile])
 				elif spell_tiles.has(pan_click_tile) or (placing and pan_click_tile.x >= 0 and pan_click_tile.x < COLUMNS and pan_click_tile.y >= 0 and pan_click_tile.y < LANES):
 					tile_clicked.emit(pan_click_tile.x, pan_click_tile.y)
+			set_hover_tile(tile_at(get_local_mouse_position()))
 		accept_event()
-	elif event is InputEventMouseMotion and pan_pressed:
-		var delta: Vector2 = event.global_position - pan_start
-		if delta.length() >= 6.0: pan_dragging = true
-		if pan_dragging and visible_area is ScrollContainer:
-			visible_area.scroll_horizontal = pan_scroll_start - int(delta.x)
-			mouse_default_cursor_shape = Control.CURSOR_DRAG
-		accept_event()
+	elif event is InputEventMouseMotion:
+		if pan_pressed:
+			var delta: Vector2 = event.global_position - pan_start
+			if delta.length() >= 6.0: pan_dragging = true
+			if pan_dragging and visible_area is ScrollContainer:
+				visible_area.scroll_horizontal = pan_scroll_start - int(delta.x)
+				set_hover_tile(Vector2i(-1, -1))
+				mouse_default_cursor_shape = Control.CURSOR_DRAG
+				accept_event()
+				return
+		set_hover_tile(tile_at(event.position))
+
+func set_hover_tile(tile: Vector2i) -> void:
+	var over_track := is_track_tile(tile.x, tile.y)
+	hover_tile = tile if over_track else Vector2i(-1, -1)
+	var actionable := over_track and (placing or move_options.has(tile) or spell_tiles.has(tile))
+	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if actionable else Control.CURSOR_ARROW
+	overlay.queue_redraw()
 
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		pan_pressed = false
 		pan_dragging = false
-		mouse_default_cursor_shape = Control.CURSOR_ARROW
+		if is_instance_valid(overlay): set_hover_tile(Vector2i(-1, -1))
 
 func tile_size() -> float:
 	if large_tiles:

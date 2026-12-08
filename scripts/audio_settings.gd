@@ -99,6 +99,7 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_ESCAPE:
 		if is_instance_valid(confirmation): close_confirmation()
 		elif is_settings_open(): close_settings()
+		elif game.has_node("TradeTerrain"): game.get_node("TradeTerrain").queue_free()
 		else: open_settings()
 		get_viewport().set_input_as_handled()
 
@@ -157,6 +158,7 @@ func open_settings() -> void:
 	add_child(overlay_layer)
 	var shade := ColorRect.new()
 	shade.name = "SettingsOverlay"
+	shade.theme = game.theme
 	shade.color = Color(0.02, 0.05, 0.10, 0.86)
 	shade.mouse_filter = Control.MOUSE_FILTER_STOP
 	overlay_layer.add_child(shade)
@@ -169,13 +171,15 @@ func open_settings() -> void:
 	var box: VBoxContainer = game.panel_box(center, Color("213c46"))
 	box.get_parent().custom_minimum_size = Vector2(460, 0)
 	box.add_theme_constant_override("separation", 12)
-	game.text_label(box, "SETTINGS", 27, Color("ffcf74"))
+	game.text_label(box, "Settings", 27, Color("ffcf74"))
 	_add_volume_slider(box, "Music volume", music_volume, true)
-	_add_volume_slider(box, "FX volume", fx_volume, false)
-	game.button("Resume" if not game.state.is_empty() else "Close", close_settings, box).custom_minimum_size.y = 40
+	_add_volume_slider(box, "Sound effects", fx_volume, false)
+	var done: Button = game.primary_button("Resume" if not game.state.is_empty() else "Close", close_settings, box)
+	done.custom_minimum_size.y = 40
 	exit_button = game.button("", confirm_concession, box)
 	exit_button.custom_minimum_size.y = 40
 	update_race_controls()
+	done.grab_focus()
 
 func _add_volume_slider(parent: Node, title: String, value: float, is_music: bool) -> void:
 	var row := HBoxContainer.new()

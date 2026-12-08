@@ -108,12 +108,8 @@ func _ready() -> void:
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	actions.add_child(spacer)
-	commit_button = get_parent().button("Save rules" if online else "Start solo race", _submit, actions)
+	commit_button = get_parent().primary_button("Save rules" if online else "Start solo race", _submit, actions)
 	commit_button.custom_minimum_size = Vector2(154, 38)
-	commit_button.add_theme_stylebox_override("normal", _surface(Color("315953"), 6, 12))
-	commit_button.add_theme_stylebox_override("hover", _surface(Color("3c6c61"), 6, 12))
-	commit_button.add_theme_stylebox_override("pressed", _surface(Color("254742"), 6, 12))
-	commit_button.add_theme_color_override("font_color", Color("edfff3"))
 	_refresh()
 	back.grab_focus.call_deferred()
 

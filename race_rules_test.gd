@@ -30,6 +30,7 @@ func run_test() -> void:
 	check_patrol_and_event()
 	check_end_of_round_spawns()
 	check_drag_preview()
+	await check_card_actions()
 	await check_board_layout()
 	if failures == 0: print("PASS: mana, cards, fog, terrain, abilities, patrols, and catch-up events")
 	game.queue_free()
@@ -228,14 +229,75 @@ func check_drag_preview() -> void:
 		face.cancel_drag()
 		face.queue_free()
 
+func check_card_actions() -> void:
+	reset_race("human", "wizard")
+	var player: Dictionary = game.state.players[0]
+	player.terrain = ["stone", "stone", "pit", "forest"]
+	player.magic = ["nuke", "nuke"]
+	player.mana = 0
+	game.show_game()
+	for frame in range(4): await process_frame
+	var spell = game.root.find_child("NukeCard", true, false)
+	var destination: Vector2 = game.discard_drop_button.get_global_rect().get_center()
+	spell.drag_updated.emit("nuke", destination)
+	check(game.discard_drop_button.text == "Release to discard", "Dragging a blocked spell onto Discard must highlight the drop")
+	spell.drag_released.emit("nuke", destination)
+	check(player.magic == ["nuke"] and player.rerolls == 1 and player.mana == 0, "Dropping a blocked spell must discard exactly one copy and earn a reroll")
+	game.choose_trade(0)
+	var trade_dialog: Node = game.get_node("TradeTerrain")
+	for frame in range(4): await process_frame
+	var choices := trade_dialog.find_children("*", "Button", true, false)
+	var submit: Button = choices.filter(func(choice): return choice.text == "Trade 3 cards").front()
+	var trade_hand: Node = trade_dialog.find_child("TradeHand", true, false)
+	var drop: Control = trade_dialog.find_child("TradeDropZone", true, false)
+	check(submit.disabled, "Trade must start with no cards selected")
+	check(game.root.process_mode == Node.PROCESS_MODE_DISABLED, "Only the trade overlay can be used while it is open")
+	trade_hand.find_child("StoneCard", true, false).drag_released.emit("stone", drop.get_global_rect().get_center())
+	trade_hand.find_child("StoneCard", true, false).card_clicked.emit("stone")
+	check(trade_hand.find_child("StoneCard", true, false) == null and submit.disabled, "Trading two duplicate cards must use both copies and require one more card")
+	trade_dialog.find_child("TradeSlot1", true, false).pressed.emit()
+	check(trade_hand.find_child("StoneCard", true, false) != null, "Removing a selected card must return a copy to the hand")
+	trade_hand.find_child("StoneCard", true, false).card_clicked.emit("stone")
+	trade_hand.find_child("PitCard", true, false).card_clicked.emit("pit")
+	check(not submit.disabled, "Three selected copies must enable the trade")
+	submit.pressed.emit()
+	check(game.state.terrain_discard.count("stone") == 2 and "pit" in game.state.terrain_discard, "The trade must spend the three selected copies")
+
+	# A reduction larger than the die makes the failed roll deterministic.
+	player.slow = 6
+	game.perform(0, "roll", {"effect":""})
+	game.show_game()
+	var overlay: Node = game.get_node("RollOverlay")
+	check(overlay.find_children("*", "Button", true, false).is_empty(), "Movement roll actions must wait for the die")
+	await create_timer(1.0).timeout
+	check(overlay.find_children("*", "Label", true, false).any(func(item): return "Slow −6" in item.text), "The roll must show the movement deduction")
+	var dismiss := InputEventMouseButton.new()
+	dismiss.button_index = MOUSE_BUTTON_LEFT
+	dismiss.pressed = true
+	overlay.gui_input.emit(dismiss)
+	await process_frame
+	check(not game.has_node("RollOverlay") and game.root.find_children("*", "Button", true, false).any(func(item): return item.text.begins_with("Reroll") and item.theme_type_variation == &"PrimaryButton"), "Clicking away from a zero-point roll must return to the highlighted reroll")
+	var actions := HBoxContainer.new()
+	root.add_child(actions)
+	game.show_encounter_actions(actions, {"pending":{"value":3, "action":"fight", "rerolled":false}}, 4, 1)
+	check(actions.get_child_count() == 2 and actions.get_child(1).theme_type_variation == &"PrimaryButton", "A failed combat roll must highlight its reroll")
+	actions.queue_free()
+	var success := HBoxContainer.new()
+	root.add_child(success)
+	game.show_encounter_actions(success, {"pending":{"value":4, "action":"fight", "rerolled":false}}, 4, 1)
+	check(success.get_child_count() == 0, "A successful combat roll must not require confirmation")
+	success.queue_free()
+
 func check_board_layout() -> void:
 	reset_race("human", "rogue")
 	game.state.phase = "terrain"
 	game.show_game()
 	for frame in range(4): await process_frame
 	var track_bounds: Rect2 = game.track_scroll.get_global_rect()
+	assert_hand_emphasis("TerrainHand", "SpellHand")
 	game.start_magic_turn()
 	await assert_board_layout(track_bounds, "first spell phase")
+	assert_hand_emphasis("SpellHand", "TerrainHand")
 	for p in range(4):
 		game.state.players[p].last_activity = ["Placed Snow", "Rolled 4 · Dual Wielding", "Moved 4 steps"]
 		game.state.rolls[p] = [2, 2]
@@ -258,15 +320,68 @@ func check_board_layout() -> void:
 	game.state.players[0].terrain = []
 	game.state.players[0].magic = []
 	await assert_board_layout(track_bounds, "empty hand")
+	game.state.players[0].terrain = ["stone", "stone", "stone", "pit"]
+	await assert_board_layout(track_bounds, "a three-card stack next to a single card")
+	var stone_stack: Node = game.root.find_child("StoneCard", true, false).get_parent()
+	var pit_stack: Node = game.root.find_child("PitCard", true, false).get_parent()
+	check(stone_stack.find_children("CardBack*", "Panel", false, false).size() == 2, "Three copies must show a face and two offset backs")
+	check(pit_stack.find_children("CardBack*", "Panel", false, false).is_empty(), "A single card must show its face alone")
 	game.state.players[0].terrain = []
 	game.state.players[0].terrain.resize(40)
 	game.state.players[0].terrain.fill("stone")
-	await assert_board_layout(track_bounds, "hand with a horizontal scrollbar")
+	await assert_board_layout(track_bounds, "hand with 40 copies of one card")
+	var tray: Control = game.root.find_child("TerrainHand", true, false)
+	check(tray.find_children("*Card", "PanelContainer", true, false).size() == 1, "Identical cards must share one hand slot")
+	check(tray.find_children("*", "Label", true, false).any(func(item): return item.text == "×40"), "The card stack must show the number of copies")
+	check(not tray.find_child("HandPages", true, false).visible, "A single stack must fit without paging")
+
+	game.state.players[0].terrain.append_array(game.TERRAIN)
+	await assert_board_layout(track_bounds, "hand with every terrain type")
+	tray = game.root.find_child("TerrainHand", true, false)
+	var stacks := tray.find_children("*Card", "PanelContainer", true, false)
+	var first_page := stacks.filter(func(card): return card.is_visible_in_tree())
+	check(stacks.size() == game.TERRAIN.size(), "A full hand must show one stack per card type")
+	var next: Button = tray.find_child("NextPage", true, false)
+	check(next.is_visible_in_tree() and not next.disabled, "The next page must be available when the distinct terrain types overflow")
+	next.pressed.emit()
+	var second_page := stacks.filter(func(card): return card.is_visible_in_tree())
+	check(not second_page.is_empty() and second_page.all(func(card): return card not in first_page), "Paging must expose different cards")
+	for card in second_page:
+		check(tray.get_global_rect().encloses(card.get_global_rect()), "Every card on the second page must stay inside its tray")
+	await assert_board_layout(track_bounds, "a paged hand after redraw")
+	tray = game.root.find_child("TerrainHand", true, false)
+	var back: Button = tray.find_child("PreviousPage", true, false)
+	check(not back.disabled, "The hand must remember its page when the HUD is redrawn")
+	back.pressed.emit()
+	check(back.disabled, "Returning to the first page must disable the previous button")
+	check(tray.find_children("*", "ScrollContainer", true, false).is_empty(), "The hand must not contain a scrollbar")
+	game.state.phase = "terrain"
+	await assert_board_layout(track_bounds, "a playable terrain hand")
+	check(game.track_panel.get_child_count() == 1, "The map must have no separate toolbar")
+	var stone: Control = game.root.find_child("StoneCard", true, false)
+	check(stone.focus_mode == Control.FOCUS_ALL, "Playable cards must accept keyboard focus")
+	var enter := InputEventAction.new()
+	enter.action = "ui_accept"
+	enter.pressed = true
+	stone._gui_input(enter)
+	check(game.selected == "stone" and game.board_view.placing, "Keyboard selection must activate terrain placement")
+	check(game.board_view.selected_terrain == "stone", "The board must receive the selected terrain for its hover preview")
 
 	game.state.players[0].rerolls = 2
-	game.state.phase = "move"
-	game.state.steps = 0
+	game.start_magic_turn()
+	game.state.terrain.erase("0,0")
+	game.state.terrain.erase("1,0")
+	game.perform(0, "roll", {"effect":""})
 	await assert_board_layout(track_bounds, "movement and reroll choices")
+	var roll: Node = game.get_node_or_null("RollOverlay")
+	check(roll != null, "Rolling must show the movement roll dialog")
+	await create_timer(2.2).timeout
+	check(not is_instance_valid(roll) and not game.board_view.hide_move_highlights, "A positive movement roll must close on its own and restore movement highlights")
+	check(not game.board_view.move_options.is_empty(), "Continuing after a movement roll must expose playable tiles")
+	if not game.board_view.move_options.is_empty():
+		var destination: Vector2i = game.board_view.move_options.keys().front()
+		game.board_view.set_hover_tile(destination)
+		check(game.board_view.mouse_default_cursor_shape == Control.CURSOR_POINTING_HAND, "A legal move must respond to pointer hover")
 	game.state.phase = "magic"
 	game.state.index = 1
 	game.state.players[2].conceded = true
@@ -279,6 +394,13 @@ func check_board_layout() -> void:
 	game.state.message = "Ivan wins the race!"
 	await assert_board_layout(track_bounds, "race result")
 	game.notice = ""
+
+func assert_hand_emphasis(active_name: String, inactive_name: String) -> void:
+	var active: PanelContainer = game.root.find_child(active_name, true, false).get_parent()
+	var inactive: PanelContainer = game.root.find_child(inactive_name, true, false).get_parent()
+	var style: StyleBoxFlat = active.get_theme_stylebox("panel")
+	check(style.get_border_width(SIDE_LEFT) == 4 and active.modulate == Color.WHITE, "The active hand tray must be clearly highlighted")
+	check(inactive.modulate != Color.WHITE, "The inactive hand tray must be dimmed")
 
 func assert_board_layout(expected: Rect2, context: String) -> void:
 	game.show_game()

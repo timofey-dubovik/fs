@@ -41,21 +41,26 @@ const CARD_DESCRIPTIONS := {
 const COLORS := [Color("ff6b76"), Color("69b8ff"), Color("70dfa6"), Color("ffc66d")]
 const BOARD = preload("res://scripts/board.gd")
 const TERRAIN_CARD = preload("res://scripts/terrain_card.gd")
+const HAND_CARD_SIZE := Vector2(110, 47)
+const HAND_CARD_GAP := 5
+const HAND_PAGE_WIDTH := 96
+const CARD_BACK_OFFSET := 3.0
 const DIE = preload("res://scripts/die.gd")
 const ENCOUNTERS = preload("res://scripts/encounters.gd")
 
 var state := {}
 var shown_encounter_notice := 0
 var last_drawn_phase := ""
+var last_drawn_roll_seq := -1
+var discard_drop_button: Button
 var fit_track := false
+var hand_pages: Dictionary = {}
 var track_scroll: ScrollContainer
 var track_panel: VBoxContainer
 var board_view
 var player_panels: Array[PanelContainer] = []
 var player_panel_styles: Array[StyleBox] = []
 var spell_panel_target := -1
-var left_edge: Button
-var right_edge: Button
 var track_scroll_offset := 0
 var track_scroll_ready := false
 var peers := [1, 0, 0, 0]
@@ -85,6 +90,7 @@ func _ready() -> void:
 	if "--server" in OS.get_cmdline_user_args():
 		lobby.start_server()
 		return
+	theme = create_ui_theme()
 	audio_settings = load("res://scripts/audio_settings.gd").new()
 	audio_settings.name = "AudioSettings"
 	add_child(audio_settings)
@@ -106,7 +112,7 @@ func clear_ui() -> void:
 		if child == lobby or child == audio_settings or child == updater: continue
 		child.queue_free()
 	var background := ColorRect.new()
-	background.color = Color("101b2a")
+	background.color = Color("101a24")
 	background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(background)
@@ -129,9 +135,49 @@ func button(text: String, callback: Callable, parent: Node = root, disabled := f
 	var b := Button.new()
 	b.text = text
 	b.disabled = disabled
+	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	b.pressed.connect(callback)
 	parent.add_child(b)
 	return b
+
+func create_ui_theme() -> Theme:
+	var ui := Theme.new()
+	ui.set_type_variation(&"PrimaryButton", &"Button")
+	for variant in [&"Button", &"PrimaryButton", &"OptionButton"]:
+		var primary: bool = variant == &"PrimaryButton"
+		var colors := {
+			"normal": Color("ffcf74") if primary else Color("253a4c"),
+			"hover": Color("ffe1a4") if primary else Color("355469"),
+			"pressed": Color("e7ad51") if primary else Color("172837"),
+			"disabled": Color("1b2937")
+		}
+		for state_name in colors:
+			var surface := StyleBoxFlat.new()
+			surface.bg_color = colors[state_name]
+			surface.border_color = surface.bg_color.lightened(0.2)
+			surface.set_border_width_all(1)
+			surface.set_corner_radius_all(7)
+			surface.content_margin_left = 10
+			surface.content_margin_right = 10
+			surface.content_margin_top = 4
+			surface.content_margin_bottom = 4
+			ui.set_stylebox(state_name, variant, surface)
+		var focus := StyleBoxFlat.new()
+		focus.draw_center = false
+		focus.border_color = Color("fff0b8")
+		focus.set_border_width_all(2)
+		focus.set_corner_radius_all(7)
+		ui.set_stylebox(&"focus", variant, focus)
+		var ink := Color("182434") if primary else Color("e6eef8")
+		for color_name in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+			ui.set_color(color_name, variant, ink)
+		ui.set_color(&"font_disabled_color", variant, Color("90a5b7"))
+	return ui
+
+func primary_button(text: String, callback: Callable, parent: Node, disabled := false) -> Button:
+	var choice := button(text, callback, parent, disabled)
+	choice.theme_type_variation = &"PrimaryButton"
+	return choice
 
 func show_lobby() -> void:
 	if is_instance_valid(lobby) and lobby.online:
@@ -140,21 +186,28 @@ func show_lobby() -> void:
 	track_scroll = null
 	track_panel = null
 	clear_ui()
-	var banner := panel_box(root, Color("213c46"))
-	text_label(banner, "FUNNY STEPS", 40, Color("ffcf74"))
-	text_label(banner, "Race to the finish. Change the track as you go.", 19)
-	text_label(banner, "Press Esc for settings", 14, Color("bed0e4"))
-	var racers := HBoxContainer.new()
-	banner.add_child(racers)
-	for p in range(4):
-		var badge := text_label(racers, "%s  %s" % [BOARD.PLAYER_ICONS[p], BOARD.PLAYER_NAMES[p]], 19, COLORS[p])
-		badge.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var menu := panel_box(root)
-	if notice != "": text_label(menu, notice, 15, Color("ffcf74"))
-	text_label(menu, "CHOOSE HOW TO PLAY", 18, Color("ffcf74"))
-	button("Play solo", open_solo_rules, menu).custom_minimum_size.y = 48
-	text_label(menu, "Race online with friends or other players.", 15, Color("bed0e4"))
-	button("Browse multiplayer lobbies", func(): self.lobby.connect_online(), menu).custom_minimum_size.y = 48
+	var top := HBoxContainer.new()
+	root.add_child(top)
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	top.add_child(spacer)
+	button("Settings", audio_settings.open_settings, top).tooltip_text = "Esc"
+	var center := CenterContainer.new()
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root.add_child(center)
+	var menu := panel_box(center, Color("203744"))
+	menu.get_parent().custom_minimum_size.x = 570
+	menu.add_theme_constant_override("separation", 14)
+	var preview := Control.new()
+	preview.custom_minimum_size.y = 102
+	preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	menu.add_child(preview)
+	preview.draw.connect(draw_menu_track.bind(preview))
+	text_label(menu, "Funny Steps", 56, Color("ffcf74")).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	text_label(menu, "Race to the finish. Change the track as you go.", 18, Color("d4e5ef")).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	if notice != "": text_label(menu, notice, 15, Color("ffcf74"), true)
+	primary_button("Play solo", open_solo_rules, menu).custom_minimum_size.y = 48
+	button("Browse multiplayer lobbies", lobby.connect_online, menu).custom_minimum_size.y = 45
 	var version_label := Label.new()
 	version_label.text = "v" + str(ProjectSettings.get_setting("application/config/version"))
 	version_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -166,6 +219,31 @@ func show_lobby() -> void:
 	version_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(version_label)
 	if is_instance_valid(updater): updater.maybe_offer()
+
+func draw_menu_track(preview: Control) -> void:
+	const COLUMNS := 11
+	const PITCH := 44.0
+	var origin := Vector2((preview.size.x - COLUMNS * PITCH) * 0.5, 7)
+	for lane in range(2):
+		for column in range(COLUMNS):
+			var tile := Rect2(origin + Vector2(column, lane) * PITCH, Vector2.ONE * (PITCH - 1))
+			var tint := Color("2e514c") if (lane + column) % 2 == 0 else Color("284641")
+			if column == COLUMNS - 1:
+				for row in range(4):
+					for cell in range(4):
+						var checker := Rect2(tile.position + Vector2(cell, row) * 11.0, Vector2.ONE * 11.0)
+						preview.draw_rect(checker, Color("dfc17d") if (cell + row) % 2 == 0 else Color("36505b"))
+			else:
+				preview.draw_rect(tile, tint)
+	var terrain := {Vector2(2, 0):"stone", Vector2(4, 1):"marsh", Vector2(6, 0):"forest", Vector2(8, 1):"snow"}
+	for cell in terrain:
+		BOARD.draw_terrain(preview, terrain[cell], origin + (cell + Vector2(0.5, 0.5)) * PITCH, 15)
+	var racers := [Vector2(1, 0), Vector2(3, 1), Vector2(5, 0), Vector2(7, 1)]
+	for p in range(racers.size()):
+		var center: Vector2 = origin + (racers[p] + Vector2(0.5, 0.5)) * PITCH
+		preview.draw_circle(center, 15, COLORS[p].darkened(0.55), true, -1.0, true)
+		preview.draw_circle(center, 15, COLORS[p], false, 2.0, true)
+		preview.draw_string(ThemeDB.fallback_font, center + Vector2(-13, 6), BOARD.PLAYER_ICONS[p], HORIZONTAL_ALIGNMENT_CENTER, 26, 18, COLORS[p])
 
 func open_solo_rules() -> void:
 	open_rules_editor(solo_rules, solo_racers, false, func(rules, racers):
@@ -240,9 +318,11 @@ func start_game(rules: Dictionary = {}, choose_characters := true) -> void:
 	notice = ""
 	peers.shuffle()
 	last_drawn_phase = ""
+	last_drawn_roll_seq = -1
 	last_followed_player = -1
 	last_followed_x = -1
 	magic_choice = ""
+	hand_pages.clear()
 	track_scroll_offset = 0
 	track_scroll_ready = false
 	track_panel = null
@@ -855,10 +935,14 @@ func reachable_moves(p: int) -> Dictionary:
 
 func _unhandled_key_input(event: InputEvent) -> void:
 	if is_instance_valid(audio_settings) and audio_settings.is_settings_open(): return
-	if has_node("RollOverlay"): return
 	if not event is InputEventKey or not event.pressed or event.echo: return
-	if state.is_empty() or state.phase != "move": return
+	if state.is_empty() or has_node("EncounterDialog") or has_node("RollOverlay"): return
 	var slot: int = get_meta("slot", 0)
+	if event.keycode == KEY_HOME and is_instance_valid(track_scroll):
+		follow_track(state.players[slot].x)
+		get_viewport().set_input_as_handled()
+		return
+	if state.phase != "move" or has_node("SpellChoiceModal"): return
 	if current_player() != slot: return
 	var direction: Vector2i = {KEY_W:Vector2i.UP, KEY_A:Vector2i.LEFT, KEY_S:Vector2i.DOWN, KEY_D:Vector2i.RIGHT}.get(event.physical_keycode, Vector2i.ZERO)
 	if direction != Vector2i.ZERO and not movement_option(slot, direction.x, direction.y).is_empty():
@@ -1422,6 +1506,8 @@ func panel_box(parent: Node, color := Color("1c2c3e")) -> VBoxContainer:
 	var panel := PanelContainer.new()
 	var style := StyleBoxFlat.new()
 	style.bg_color = color
+	style.border_color = color.lightened(0.16)
+	style.set_border_width_all(1)
 	style.set_corner_radius_all(10)
 	style.content_margin_left = 12
 	style.content_margin_right = 12
@@ -1463,42 +1549,10 @@ func select_terrain(card: String) -> void:
 	selected = "" if selected == card else card
 	show_game()
 
-func pan_track(direction: int) -> void:
-	if is_instance_valid(track_scroll):
-		track_scroll.scroll_horizontal += direction * int(track_scroll.size.x * 0.7)
-
 func follow_track(column: int) -> void:
 	await get_tree().process_frame
 	if is_instance_valid(track_scroll) and is_instance_valid(board_view):
 		track_scroll.scroll_horizontal = maxi(0, int(BOARD.TRACK_ORIGIN.x + (column + 0.5) * board_view.tile_size() - track_scroll.size.x / 2.0))
-		update_track_edges()
-
-func update_track_edges() -> void:
-	if not is_instance_valid(track_scroll) or not is_instance_valid(left_edge) or not is_instance_valid(board_view): return
-	var start: float = BOARD.TRACK_ORIGIN.x
-	var finish: float = start + BOARD.COLUMNS * board_view.tile_size()
-	left_edge.visible = track_scroll.scroll_horizontal > start
-	right_edge.visible = track_scroll.scroll_horizontal + track_scroll.size.x < finish - 1.0
-
-func edge_button(parent: Control, direction: int) -> Button:
-	var edge := Button.new()
-	edge.text = "‹" if direction < 0 else "›"
-	edge.focus_mode = Control.FOCUS_NONE
-	edge.add_theme_font_size_override("font_size", 36)
-	edge.add_theme_color_override("font_color", Color(1, 1, 1, 0))
-	edge.add_theme_color_override("font_hover_color", Color("ffffff"))
-	edge.add_theme_color_override("font_pressed_color", Color("ffffff"))
-	edge.add_theme_stylebox_override("normal", StyleBoxEmpty.new())
-	var hover := StyleBoxFlat.new()
-	hover.bg_color = Color(0.05, 0.09, 0.15, 0.72)
-	edge.add_theme_stylebox_override("hover", hover)
-	edge.add_theme_stylebox_override("pressed", hover)
-	parent.add_child(edge)
-	edge.set_anchors_and_offsets_preset(Control.PRESET_LEFT_WIDE if direction < 0 else Control.PRESET_RIGHT_WIDE)
-	if direction < 0: edge.offset_right = 42
-	else: edge.offset_left = -42
-	edge.pressed.connect(func(): pan_track(direction))
-	return edge
 
 func show_opening() -> void:
 	track_panel = null
@@ -1509,7 +1563,6 @@ func show_opening() -> void:
 	root.add_child(center)
 	var box := panel_box(center, Color("213c46"))
 	box.get_parent().custom_minimum_size = Vector2(380, 220)
-	text_label(box, "Esc · Settings", 13, Color("bed0e4"))
 	if not notice.is_empty(): text_label(box, notice, 15, Color("ffcf74"), true)
 	var slot: int = get_meta("slot", 0)
 	text_label(box, "YOU ARE  %s  %s" % [BOARD.PLAYER_ICONS[slot], BOARD.PLAYER_NAMES[slot]], 18, COLORS[slot])
@@ -1522,17 +1575,21 @@ func show_opening() -> void:
 			var guess_row := HBoxContainer.new()
 			box.add_child(guess_row)
 			entry.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			entry.custom_minimum_size.y = 36
 			guess_row.add_child(entry)
-			var random_button := button("⚄", func(): entry.text = str(randi_range(1, 100)), guess_row)
+			var error := text_label(box, "", 14, Color("ffb39b"), true)
+			entry.text_changed.connect(func(_value): error.text = "")
+			var random_button := button("Random", func(): entry.text = str(randi_range(1, 100)); error.text = "", guess_row)
 			random_button.tooltip_text = "Choose a random number"
 			var submit := func():
 				if entry.text.is_valid_int() and int(entry.text) >= 1 and int(entry.text) <= 100:
 					act("guess", {"value":int(entry.text)})
 				else:
-					entry.placeholder_text = "Enter a whole number from 1 to 100"
-					entry.clear()
+					error.text = "Enter a whole number from 1 to 100."
+					entry.grab_focus()
+					entry.select_all()
 			entry.text_submitted.connect(func(_value): submit.call())
-			button("Submit guess", submit, box)
+			primary_button("Submit guess", submit, box).custom_minimum_size.y = 36
 			entry.call_deferred("grab_focus")
 		else:
 			text_label(box, "Waiting for the other guesses…", 17)
@@ -1623,120 +1680,267 @@ func show_racer_progress(card: Node, position: int, player: int) -> void:
 	progress.add_theme_stylebox_override("fill", fill)
 	card.add_child(progress)
 
-func show_hand(parent: Node, player: Dictionary, board, can_place_terrain: bool) -> void:
-	var cards: Array = player.terrain + player.magic
-	var terrain_count := 0
-	var spell_count := 0
-	for card in cards:
-		if card in TERRAIN: terrain_count += 1
-		else: spell_count += 1
-	var gap := 48 if terrain_count > 0 and spell_count > 0 else 0
-	var scroller := ScrollContainer.new()
-	scroller.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_RESERVE
-	scroller.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	parent.add_child(scroller)
-	var center := CenterContainer.new()
-	center.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroller.add_child(center)
-	var fan := Control.new()
-	fan.custom_minimum_size = Vector2(maxi(112, cards.size() * 90 + 12 + gap), 112)
-	fan.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	center.add_child(fan)
-	if cards.is_empty():
-		var empty := text_label(fan, "No cards", 13, Color("bed0e4"))
-		empty.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-		empty.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-		return
-	var symbols := {"horse":"♞", "wormhole":"◎", "graveyard":"†", "snow":"❄", "stone":"◆", "pit":"◉", "marsh":"≈", "swamp":"▦", "ice":"❄", "quicksand":"≋", "meadow":"✿", "bridge":"═", "forest":"▲", "telekinesis":"⇢", "haste":"»", "jump":"↑", "agility":"↗", "slow":"↓", "dual wielding":"⚄", "nuke":"✹"}
+func show_hand(parent: Node, player: Dictionary, board, can_place_terrain: bool, trade_zone: Control = null, offer := Callable()) -> void:
+	var kinds := ["terrain"] if trade_zone else ["terrain", "magic"]
+	var active_kind := ""
+	if trade_zone or can_place_terrain:
+		active_kind = "terrain"
+	elif state.phase == "magic" and current_player() == int(get_meta("slot", 0)):
+		active_kind = "magic"
+	for kind in kinds:
+		var page_key: String = "trade" if trade_zone else kind
+		var cards: Array = player[kind]
+		var stacks := {}
+		for card in cards:
+			stacks[card] = stacks.get(card, 0) + 1
+		var tray := panel_box(parent, Color("15262f") if kind == "terrain" else Color("242538"))
+		tray.name = "TerrainHand" if kind == "terrain" else "SpellHand"
+		var inset: StyleBoxFlat = tray.get_parent().get_theme_stylebox("panel").duplicate()
+		var accent := Color("a9e0bf") if kind == "terrain" else Color("d5b8ff")
+		if kind == active_kind:
+			inset.bg_color = inset.bg_color.lerp(accent, 0.13)
+			inset.border_color = accent.darkened(0.27)
+			inset.set_border_width(SIDE_LEFT, 4)
+		elif not active_kind.is_empty():
+			tray.get_parent().modulate = Color("b9becb")
+		inset.content_margin_top = 4
+		inset.content_margin_bottom = 4
+		tray.get_parent().add_theme_stylebox_override("panel", inset)
+		var row := HBoxContainer.new()
+		row.custom_minimum_size.y = HAND_CARD_SIZE.y
+		tray.add_child(row)
+		var title := text_label(row, "%s\n%d cards" % ["Terrain" if kind == "terrain" else "Spells", cards.size()], 13, accent.lightened(0.3) if kind == active_kind else accent)
+		title.custom_minimum_size.x = 64
+		var space := Control.new()
+		space.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		space.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		row.add_child(space)
+		if cards.is_empty():
+			var empty := text_label(space, "No cards", 13, Color("a6bacb"))
+			empty.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			empty.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			hand_pages[page_key] = 0
+			continue
+		var faces: Array[Control] = []
+		for card in stacks:
+			faces.append(add_hand_card(space, player, board, can_place_terrain, card, stacks[card], trade_zone, offer))
+		var nav := HBoxContainer.new()
+		nav.name = "HandPages"
+		nav.add_theme_constant_override("separation", 3)
+		nav.alignment = BoxContainer.ALIGNMENT_CENTER
+		var back := Button.new()
+		back.name = "PreviousPage"
+		back.text = "‹"
+		nav.add_child(back)
+		var page_label := text_label(nav, "", 12, Color("bed0e4"))
+		page_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		var next := Button.new()
+		next.name = "NextPage"
+		next.text = "›"
+		nav.add_child(next)
+		back.tooltip_text = "Previous %s cards" % kind
+		next.tooltip_text = "Next %s cards" % kind
+		for arrow in [back, next]:
+			arrow.custom_minimum_size = Vector2(27, 30)
+			arrow.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+			arrow.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+		space.add_child(nav)
+		nav.set_anchors_and_offsets_preset(Control.PRESET_RIGHT_WIDE)
+		nav.offset_left = -HAND_PAGE_WIDTH
+		var layout := func(change: int):
+			if space.size.x < 1.0: return
+			var spacing := float(HAND_CARD_GAP)
+			var fit_width := floorf((space.size.x + spacing) / faces.size()) - spacing
+			var paged := fit_width < 100.0
+			var width := HAND_CARD_SIZE.x if paged else minf(HAND_CARD_SIZE.x, fit_width)
+			var pitch := width + spacing
+			var available_width := space.size.x - (HAND_PAGE_WIDTH if paged else 0)
+			var capacity := maxi(1, floori((available_width + spacing) / pitch))
+			var last_page := ceili(float(faces.size()) / capacity) - 1
+			var page := clampi(int(hand_pages.get(page_key, 0)) + change, 0, last_page)
+			hand_pages[page_key] = page
+			nav.visible = paged
+			back.disabled = page == 0
+			next.disabled = page == last_page
+			page_label.text = "%d/%d" % [page + 1, last_page + 1]
+			var first := page * capacity
+			for i in range(faces.size()):
+				faces[i].visible = i >= first and i < first + capacity
+				if faces[i].visible:
+					faces[i].size.x = width
+					faces[i].position.x = (i - first) * pitch
+		back.pressed.connect(func(): layout.call(-1))
+		next.pressed.connect(func(): layout.call(1))
+		space.resized.connect(func(): layout.call(0))
+		layout.call_deferred(0)
+
+func add_hand_card(parent: Control, player: Dictionary, board, can_place_terrain: bool, card: String, copies: int, trade_zone: Control = null, offer := Callable()) -> Control:
+	var symbols := {"horse":"♞", "wormhole":"◎", "telekinesis":"⇢", "haste":"»", "jump":"↑", "agility":"↗", "slow":"↓", "dual wielding":"⚄", "nuke":"✹"}
 	var effects := {"cursed ground":"Spreads", "graveyard":"2 × 2", "snow":"Fog", "marsh":"2 points", "swamp":"2 × 2", "ice":"Once", "quicksand":"Ends move", "meadow":"+1 point", "bridge":"Covers hazard", "forest":"2 × 2", "telekinesis":"Range ±3", "haste":"+2 points", "slow":"−2 next roll", "dual wielding":"+1 die", "nuke":"Rare"}
 	var cast_turn: bool = state.phase == "magic" and current_player() == int(get_meta("slot", 0))
-	var i := 0
-	for card in cards:
-		var group_index := i if card in TERRAIN else i - terrain_count
-		var group_size := terrain_count if card in TERRAIN else spell_count
-		var spread := group_index - (group_size - 1) / 2.0
-		var accent: Color = BOARD.TERRAIN_COLORS.get(card, Color("d5b8ff"))
-		if RUN_RULES.SPELL_COST.get(card, 0) == 3: accent = Color("f7d283")
-		var blocked := spell_block_reason(player, card, cast_turn) if card in MAGIC else ""
-		var face = TERRAIN_CARD.new()
-		face.tooltip_text = spell_description(card) if card in MAGIC else CARD_DESCRIPTIONS[card]
-		if not blocked.is_empty():
-			var reason := "Requires %d mana. You have %d." % [RUN_RULES.SPELL_COST[card], player.mana] if blocked == "Low Mana" else blocked
-			face.tooltip_text += "\nCannot cast · " + reason
-		if can_place_terrain and card in TERRAIN:
-			face.terrain = card
-			face.measure_tile = board.tile_size
-			face.mouse_default_cursor_shape = Control.CURSOR_DRAG
-			face.drag_updated.connect(board.update_card_target)
-			face.drag_released.connect(board.drop_card)
-			face.drag_cancelled.connect(board.clear_card_target)
-			face.card_clicked.connect(select_terrain)
-		elif cast_turn and card in MAGIC and blocked.is_empty():
-			face.terrain = card
-			face.is_spell = true
-			face.measure_tile = board.tile_size
-			face.mouse_default_cursor_shape = Control.CURSOR_DRAG
-			face.drag_updated.connect(func(spell, position): update_spell_drag(spell, position, board))
-			face.drag_cancelled.connect(func(): clear_spell_drag(board))
-			face.drag_released.connect(func(spell, position):
+	var accent: Color = BOARD.TERRAIN_COLORS.get(card, Color("d5b8ff"))
+	if RUN_RULES.SPELL_COST.get(card, 0) == 3: accent = Color("f7d283")
+	var blocked := spell_block_reason(player, card, cast_turn) if card in MAGIC else ""
+	var face = TERRAIN_CARD.new()
+	face.tooltip_text = spell_description(card) if card in MAGIC else CARD_DESCRIPTIONS[card]
+	if not blocked.is_empty():
+		var reason := "Requires %d mana. You have %d." % [RUN_RULES.SPELL_COST[card], player.mana] if blocked == "Low Mana" else blocked
+		face.tooltip_text += "\nCannot cast · " + reason
+	if trade_zone:
+		face.terrain = card
+		face.drag_as_card = true
+		face.mouse_default_cursor_shape = Control.CURSOR_DRAG
+		face.card_clicked.connect(offer)
+		var mark_drop := func(highlight: bool):
+			trade_zone.self_modulate = Color("a9ffd4") if highlight else Color.WHITE
+		face.drag_updated.connect(func(_card, position): mark_drop.call(trade_zone.get_global_rect().has_point(position)))
+		face.drag_cancelled.connect(mark_drop.bind(false))
+		face.drag_released.connect(func(item, position):
+			mark_drop.call(false)
+			if trade_zone.get_global_rect().has_point(position): offer.call(item))
+	elif can_place_terrain and card in TERRAIN:
+		face.terrain = card
+		face.measure_tile = board.tile_size
+		face.mouse_default_cursor_shape = Control.CURSOR_DRAG
+		face.drag_updated.connect(board.update_card_target)
+		face.drag_released.connect(board.drop_card)
+		face.drag_cancelled.connect(board.clear_card_target)
+		face.card_clicked.connect(select_terrain)
+	elif cast_turn and card in MAGIC:
+		var can_cast_card := blocked.is_empty()
+		face.terrain = card
+		face.is_spell = true
+		face.measure_tile = board.tile_size
+		face.mouse_default_cursor_shape = Control.CURSOR_DRAG
+		face.drag_updated.connect(func(spell, position):
+			var over_discard := is_spell_discard_target(position)
+			if can_cast_card and not over_discard:
 				update_spell_drag(spell, position, board)
-				var target: int = spell_panel_target if spell_panel_target >= 0 else board.spell_target
-				var target_tile: Vector2i = board.spell_board_tile
+			else:
 				clear_spell_drag(board)
-				if target < 0: return
-				if spell in BOARD.TILE_SPELLS: act("roll", {"effect":spell, "x":target_tile.x, "y":target_tile.y})
-				elif spell == "slow": act("roll", {"effect":"slow", "target":target})
-				elif spell == "jump": choose_magic(spell, int(get_meta("slot", 0)))
-				else: act("roll", {"effect":spell}))
+			mark_spell_discard_target(over_discard))
+		face.drag_cancelled.connect(func(): clear_spell_drag(board))
+		face.drag_released.connect(func(spell, position):
+			if is_spell_discard_target(position):
+				clear_spell_drag(board)
+				act("discard_magic", {"card":spell})
+				return
+			if not can_cast_card:
+				clear_spell_drag(board)
+				return
+			update_spell_drag(spell, position, board)
+			var target: int = spell_panel_target if spell_panel_target >= 0 else board.spell_target
+			var target_tile: Vector2i = board.spell_board_tile
+			clear_spell_drag(board)
+			if target < 0: return
+			if spell in BOARD.TILE_SPELLS: act("roll", {"effect":spell, "x":target_tile.x, "y":target_tile.y})
+			elif spell == "slow": act("roll", {"effect":"slow", "target":target})
+			elif spell == "jump": choose_magic(spell, int(get_meta("slot", 0)))
+			else: act("roll", {"effect":spell}))
+		if can_cast_card:
 			face.card_clicked.connect(func(spell): choose_magic(spell, int(get_meta("slot", 0))))
-		face.position = Vector2(12 + i * 90 + (gap if card in MAGIC else 0), 8 + absf(spread) * 7)
-		face.custom_minimum_size = Vector2(85, 76)
-		face.pivot_offset = Vector2(42, 76)
-		face.rotation = clampf(spread * 0.055, -0.16, 0.16)
-		var style := StyleBoxFlat.new()
-		style.bg_color = Color("49335e") if card in MAGIC else Color("30473d")
-		style.border_color = Color("d5b8ff") if card in MAGIC else (accent if card == selected and state.phase == "terrain" else accent.darkened(0.3))
-		if not blocked.is_empty():
-			style.bg_color = Color("312838")
-			style.border_color = Color("9b7085")
-			accent = accent.lerp(Color("9e8eaa"), 0.66)
-		elif card == magic_choice:
-			style.bg_color = Color("654686")
-			style.border_color = Color("e9bdff")
+	face.name = card.capitalize().replace(" ", "") + "Card"
+	face.tooltip_text = "%s\n%d in hand" % [face.tooltip_text, copies]
+	if trade_zone:
+		face.focus_mode = Control.FOCUS_ALL
+		face.tooltip_text += "\nClick or drag into the trade area."
+	elif can_place_terrain and card in TERRAIN or cast_turn and card in MAGIC and blocked.is_empty():
+		face.focus_mode = Control.FOCUS_ALL
+		face.tooltip_text += "\nClick or press Enter to select. You can also drag it."
+	if cast_turn and card in MAGIC:
+		face.tooltip_text += "\nDrop on Discard for reroll to discard one copy."
+	var highlighted := card == selected or card == magic_choice
+	var style := StyleBoxFlat.new()
+	style.bg_color = Color("382f4a") if card in MAGIC else Color("263c37")
+	style.border_color = accent.darkened(0.45)
+	style.set_border_width_all(1)
+	if highlighted:
+		style.bg_color = style.bg_color.lightened(0.16)
+		style.border_color = accent.lightened(0.2)
 		style.set_border_width_all(2)
-		style.set_corner_radius_all(8)
-		style.content_margin_left = 7
-		style.content_margin_right = 7
-		face.add_theme_stylebox_override("panel", style)
-		fan.add_child(face)
-		var face_text := VBoxContainer.new()
-		face_text.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		face_text.alignment = BoxContainer.ALIGNMENT_CENTER
-		face_text.add_theme_constant_override("separation", 0)
-		face.add_child(face_text)
-		if card == "cursed ground":
-			var fissure := Control.new()
-			fissure.custom_minimum_size.y = 28
-			fissure.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			face_text.add_child(fissure)
-			fissure.draw.connect(func(): BOARD.draw_terrain(fissure, "cursed ground", fissure.size * 0.5, 12.0))
-		else:
-			var symbol := text_label(face_text, symbols[card], 24, accent)
-			symbol.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			symbol.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		var caption: String = card.capitalize()
-		var caption_label := text_label(face_text, caption, 9 if card in ["cursed ground", "dual wielding", "quicksand", "telekinesis"] else 11, accent)
-		caption_label.clip_text = true
-		caption_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		caption_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		if card in MAGIC or effects.has(card):
-			var hint_text: String = "%s %d" % [MANA_ICON, RUN_RULES.SPELL_COST[card]] if card in MAGIC else effects[card]
-			if not blocked.is_empty(): hint_text = "⊘ " + blocked
-			var hint := text_label(face_text, hint_text, 10 if blocked.is_empty() else 9, accent.lightened(0.2) if blocked.is_empty() else Color("ffb9bf"))
-			hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-			hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		i += 1
+	elif not blocked.is_empty():
+		style.bg_color = Color("2c2938")
+		style.border_color = Color("695369")
+	style.set_corner_radius_all(7)
+	style.content_margin_left = 5
+	style.content_margin_right = 5
+	face.add_theme_stylebox_override("panel", style)
+	var stack := Control.new()
+	stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	stack.size = HAND_CARD_SIZE
+	stack.hide()
+	parent.add_child(stack)
+	var back_count := mini(copies - 1, 3)
+	var back_style: StyleBoxFlat = style.duplicate()
+	back_style.bg_color = style.bg_color.darkened(0.4)
+	back_style.border_color = style.border_color.lightened(0.28)
+	back_style.set_border_width_all(1)
+	for layer in range(back_count, 0, -1):
+		var back := Panel.new()
+		back.name = "CardBack%d" % layer
+		back.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		back.add_theme_stylebox_override("panel", back_style)
+		stack.add_child(back)
+		back.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		back.offset_left = layer * CARD_BACK_OFFSET
+		back.offset_right = (layer - back_count) * CARD_BACK_OFFSET
+		back.offset_top = layer * 2
+		back.offset_bottom = -layer * 2
+	stack.add_child(face)
+	face.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	face.offset_right = -back_count * CARD_BACK_OFFSET
+	if not face.terrain.is_empty():
+		var hover: StyleBoxFlat = style.duplicate()
+		hover.bg_color = style.bg_color.lightened(0.09)
+		hover.border_color = accent.lightened(0.32)
+		var refresh := func():
+			face.add_theme_stylebox_override("panel", hover if face.get_rect().has_point(stack.get_local_mouse_position()) or face.has_focus() else style)
+		face.mouse_entered.connect(refresh)
+		face.mouse_exited.connect(refresh)
+		face.focus_entered.connect(refresh)
+		face.focus_exited.connect(refresh)
+	var content := HBoxContainer.new()
+	content.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	content.add_theme_constant_override("separation", 3)
+	face.add_child(content)
+	var icon_column := VBoxContainer.new()
+	icon_column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon_column.alignment = BoxContainer.ALIGNMENT_CENTER
+	icon_column.add_theme_constant_override("separation", 0)
+	content.add_child(icon_column)
+	if card in TERRAIN:
+		var icon := Control.new()
+		icon.custom_minimum_size = Vector2(22, 20)
+		icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		icon_column.add_child(icon)
+		icon.draw.connect(func(): BOARD.draw_terrain(icon, card, icon.size * 0.5, 9.0))
+	else:
+		var symbol := text_label(icon_column, symbols[card], 16, accent)
+		symbol.custom_minimum_size.x = 22
+		symbol.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		symbol.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+		symbol.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	if copies > 1:
+		var count := text_label(icon_column, "×%d" % copies, 9, Color("e6eef8"))
+		count.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		count.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var details := VBoxContainer.new()
+	details.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	details.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details.alignment = BoxContainer.ALIGNMENT_CENTER
+	details.add_theme_constant_override("separation", 0)
+	content.add_child(details)
+	var caption := text_label(details, card.capitalize(), 10 if card in ["cursed ground", "dual wielding"] else 11)
+	caption.clip_text = true
+	caption.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var hint_text: String = "%d mana" % RUN_RULES.SPELL_COST[card] if card in MAGIC else effects.get(card, "")
+	if not blocked.is_empty(): hint_text = blocked
+	if not hint_text.is_empty():
+		var hint := text_label(details, hint_text, 10, Color("ffb9bf") if not blocked.is_empty() else accent.lightened(0.25))
+		hint.clip_text = true
+		hint.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	return stack
 
 func update_spell_drag(card: String, position: Vector2, board) -> void:
 	var slot: int = get_meta("slot", 0)
@@ -1757,6 +1961,7 @@ func update_spell_drag(card: String, position: Vector2, board) -> void:
 			panel.add_theme_stylebox_override("panel", highlight)
 
 func clear_spell_drag(board) -> void:
+	mark_spell_discard_target(false)
 	board.clear_spell_target()
 	if board.tile_spell != magic_choice:
 		update_tile_spell_targets(board, board.game_state, int(get_meta("slot", 0)), magic_choice)
@@ -1764,6 +1969,16 @@ func clear_spell_drag(board) -> void:
 	for p in range(player_panels.size()):
 		if is_instance_valid(player_panels[p]):
 			player_panels[p].add_theme_stylebox_override("panel", player_panel_styles[p])
+
+func is_spell_discard_target(position: Vector2) -> bool:
+	return is_instance_valid(discard_drop_button) and not discard_drop_button.disabled and discard_drop_button.get_global_rect().has_point(position)
+
+func mark_spell_discard_target(highlight: bool) -> void:
+	if not is_instance_valid(discard_drop_button): return
+	var variation := &"PrimaryButton" if highlight else &"Button"
+	if discard_drop_button.theme_type_variation == variation: return
+	discard_drop_button.theme_type_variation = variation
+	discard_drop_button.text = "Release to discard" if highlight else "Discard for reroll"
 
 func spell_description(card: String) -> String:
 	return "%d mana · %s" % [RUN_RULES.SPELL_COST[card], CARD_DESCRIPTIONS[card]]
@@ -1837,77 +2052,74 @@ func magic_dialog(dialog_name: String, title: String, description: String, width
 	if description != "": text_label(content, description, 15, Color("e6eef8"), true)
 	return {"modal": modal, "content": content}
 
-func ignore_mouse_input(node: Node) -> void:
-	if node is Control: node.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	for child in node.get_children(): ignore_mouse_input(child)
+func add_movement_rerolls(parent: BoxContainer, slot: int) -> Button:
+	if state.points > 0 or state.steps != 0 or state.players[slot].rerolls <= 0: return null
+	var first: Button
+	var rerolled: Array = state.get("movement_rerolled", [])
+	var dice: Array = state.rolls[slot]
+	for i in range(dice.size()):
+		if i in rerolled: continue
+		var caption := "Reroll %d" % dice[i] if dice.size() == 1 else "Reroll die %d (%d)" % [i + 1, dice[i]]
+		var reroll := primary_button(caption, func(): act("reroll_movement", {"die":i}), parent)
+		reroll.custom_minimum_size.y = 36
+		reroll.tooltip_text = "Spend one reroll to replace this die."
+		if first == null: first = reroll
+	return first
 
-func show_roll_overlay(slot: int) -> void:
-	if has_node("RollOverlay"): return
+func show_roll_overlay(slot: int, rerolled_die: int) -> void:
 	var values: Array = state.rolls[slot].duplicate()
-	var effect: String = state.effect
-	var penalty: int = state.get("roll_penalty", 0)
-	var points: int = state.points
-	var modal := ColorRect.new()
-	modal.name = "RollOverlay"
-	var roll_board = board_view
-	if is_instance_valid(roll_board):
-		roll_board.hide_move_highlights = true
-		roll_board.overlay.queue_redraw()
-		var board_ref: WeakRef = weakref(roll_board)
-		modal.tree_exiting.connect(func():
-			var previous_board = board_ref.get_ref()
-			if is_instance_valid(previous_board):
-				previous_board.hide_move_highlights = false
-				if is_instance_valid(previous_board.overlay): previous_board.overlay.queue_redraw())
-	modal.color = Color(0.02, 0.05, 0.10, 0.75)
-	modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	if values.is_empty() or has_node("RollOverlay"): return
+	var dialog := magic_dialog("RollOverlay", "Movement roll", "", 440)
+	var modal: ColorRect = dialog.modal
+	var content: VBoxContainer = dialog.content
 	modal.z_index = 60
-	add_child(modal)
-	modal.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var center := CenterContainer.new()
-	center.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	modal.add_child(center)
-	center.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	var box := panel_box(center, Color("1c2c3e"))
-	box.get_parent().custom_minimum_size.x = 360
-	box.add_theme_constant_override("separation", 10)
-	var heading := text_label(box, "YOUR ROLL", 22, Color("ffcf74"))
-	heading.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	modal.focus_mode = Control.FOCUS_ALL
+	modal.grab_focus()
+	board_view.hide_move_highlights = true
+	board_view.overlay.queue_redraw()
+	var previous_board: WeakRef = weakref(board_view)
+	modal.tree_exiting.connect(func():
+		var board = previous_board.get_ref()
+		if not is_instance_valid(board): return
+		board.hide_move_highlights = false
+		if is_instance_valid(board.overlay): board.overlay.queue_redraw())
 	var dice_row := HBoxContainer.new()
 	dice_row.alignment = BoxContainer.ALIGNMENT_CENTER
-	dice_row.add_theme_constant_override("separation", 16)
-	box.add_child(dice_row)
-	var dice_nodes := []
-	for value in values:
-		var wrapper := Control.new()
-		wrapper.custom_minimum_size = Vector2(60, 60)
-		dice_row.add_child(wrapper)
-		var die = DIE.new()
-		die.value = value
-		die.scale = Vector2(2, 2)
-		wrapper.add_child(die)
-		dice_nodes.append(die)
-	var result := text_label(box, "Rolling…", 17, Color("e6eef8"))
+	dice_row.add_theme_constant_override("separation", 12)
+	content.add_child(dice_row)
+	var animated := []
+	var animated_values := []
+	for i in range(values.size()):
+		var die := add_encounter_die(dice_row, int(values[i]))
+		if rerolled_die < 0 or i == rerolled_die:
+			animated.append(die)
+			animated_values.append(values[i])
+	var result := text_label(content, "Rolling…", 26, Color("ffcf74"))
 	result.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var total := text_label(box, "", 22, Color("ffcf74"))
-	total.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var dismiss_hint := text_label(box, "Click anywhere to continue", 12, Color("9eafc4"))
-	dismiss_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	ignore_mouse_input(center)
-	modal.gui_input.connect(func(event):
-		if event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed:
+	var details := text_label(content, "", 14, Color("bed0e4"), true)
+	details.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	var hint := text_label(content, "Click anywhere to continue", 13, Color("9eafc4"))
+	hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	for control in modal.find_children("*", "Control", true, false):
+		control.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	modal.gui_input.connect(func(event: InputEvent):
+		if event.is_action_pressed("ui_accept") or (event is InputEventMouseButton and event.button_index == MOUSE_BUTTON_LEFT and event.pressed):
 			modal.accept_event()
 			modal.queue_free())
-	var animation := animate_dice(modal, dice_nodes, values)
+	var points: int = state.points
+	var parts := PackedStringArray(["Dice " + " + ".join(values.map(func(value): return str(value)))])
+	if state.effect == "haste": parts.append("Haste +2")
+	elif state.effect == "bonus": parts.append("Jump +1")
+	var delta: int = state.get("roll_delta", 0)
+	if delta != 0: parts.append("Ability %+d" % delta)
+	var penalty: int = state.get("roll_penalty", 0)
+	if penalty > 0: parts.append("Slow −%d" % penalty)
+	if state.get("steal_cap", false): parts.append("Steal: max 1 point")
+	var animation := animate_dice(modal, animated, animated_values)
 	animation.tween_callback(func():
-		var parts := PackedStringArray()
-		parts.append("Dice " + " + ".join(values.map(func(n): return str(n))))
-		if effect == "haste": parts.append("Haste +2")
-		elif effect == "bonus": parts.append("Jump +1")
-		if penalty > 0: parts.append("Slow −%d" % penalty)
-		result.text = "   ·   ".join(parts)
-		total.text = "%d MOVEMENT POINT%s" % [points, "" if points == 1 else "S"]
-		if points == 0: total.text += " · END TURN TO CONTINUE")
+		result.text = "%d movement point%s" % [points, "" if points == 1 else "s"]
+		details.text = "   ·   ".join(parts)
+		if points == 0: result.add_theme_color_override("font_color", Color("ffb39b")))
 	if points > 0:
 		animation.tween_interval(1.19)
 		animation.tween_callback(modal.queue_free)
@@ -1964,8 +2176,8 @@ func restore_track_position(scroller_id: int) -> void:
 		track_scroll.scroll_horizontal = track_scroll_offset
 		track_scroll_ready = true
 
-func create_track(slot: int) -> void:
-	track_panel = panel_box(root)
+func create_track() -> void:
+	track_panel = panel_box(root, Color("162532"))
 	track_panel.get_parent().size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var viewport := Control.new()
 	viewport.custom_minimum_size.y = 140
@@ -1993,38 +2205,41 @@ func create_track(slot: int) -> void:
 	board_view.move_clicked.connect(func(option): act("move", option))
 	track_scroll.add_child(board_view)
 	if not fit_track: restore_track_position.call_deferred(track_scroll.get_instance_id())
-	left_edge = edge_button(viewport, -1)
-	right_edge = edge_button(viewport, 1)
-	track_scroll.get_h_scroll_bar().value_changed.connect(func(_value): update_track_edges())
-	track_scroll.resized.connect(update_track_edges)
-	update_track_edges.call_deferred()
 
 func show_character_selection() -> void:
 	clear_ui()
 	var slot: int = get_meta("slot", 0)
-	var menu := panel_box(root)
+	var center := CenterContainer.new()
+	center.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root.add_child(center)
+	var menu := panel_box(center, Color("203744"))
+	menu.get_parent().custom_minimum_size.x = 620
+	menu.add_theme_constant_override("separation", 12)
 	text_label(menu, "CHOOSE YOUR RACER", 30, Color("ffcf74"))
 	if state.players[slot].has("race"):
 		text_label(menu, "Waiting for the other racers…", 18)
 		return
 	var choice_row := HBoxContainer.new()
+	choice_row.add_theme_constant_override("separation", 10)
 	menu.add_child(choice_row)
-	var race_panel := panel_box(choice_row)
+	var race_panel := panel_box(choice_row, Color("192b39"))
 	race_panel.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	var specialty_panel := panel_box(choice_row)
+	var specialty_panel := panel_box(choice_row, Color("192b39"))
 	specialty_panel.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	text_label(race_panel, "Race", 19)
 	var race_picker := OptionButton.new()
+	race_picker.custom_minimum_size.y = 38
 	race_panel.add_child(race_picker)
 	var race_note := text_label(race_panel, "", 15, Color("bed0e4"), true)
 	text_label(specialty_panel, "Specialty", 19)
 	var specialty_picker := OptionButton.new()
+	specialty_picker.custom_minimum_size.y = 38
 	specialty_panel.add_child(specialty_picker)
 	var stats_label := text_label(specialty_panel, "", 15, Color("bed0e4"), true)
 	var races := RUN_RULES.RACES.keys()
 	var specialties := RUN_RULES.SPECIALTIES.keys()
-	for race in races: race_picker.add_item(race.capitalize())
-	for specialty in specialties: specialty_picker.add_item(specialty.capitalize())
+	for race in races: race_picker.add_item("%s  %s" % [RACE_ICONS[race], race.capitalize()])
+	for specialty in specialties: specialty_picker.add_item("%s  %s" % [SPECIALTY_ICONS[specialty], specialty.capitalize()])
 	race_picker.select(races.find(selected_race))
 	specialty_picker.select(specialties.find(selected_specialty))
 	var update := func():
@@ -2037,7 +2252,7 @@ func show_character_selection() -> void:
 	race_picker.item_selected.connect(func(_index): update.call())
 	specialty_picker.item_selected.connect(func(_index): update.call())
 	update.call()
-	button("Confirm character", func(): act("character", {"race":selected_race, "specialty":selected_specialty}), menu)
+	primary_button("Confirm character", func(): act("character", {"race":selected_race, "specialty":selected_specialty}), menu).custom_minimum_size.y = 42
 
 func adjacent_stones(board_state: Dictionary, slot: int) -> Array[Vector2i]:
 	var stones: Array[Vector2i] = []
@@ -2059,26 +2274,83 @@ func show_ability_controls(controls: Node, slot: int, visible_state: Dictionary)
 		button("Steal a card", func(): choose_steal(slot), controls)
 
 func choose_trade(slot: int) -> void:
-	var dialog := magic_dialog("TradeTerrain", "TRADE TERRAIN", "Choose three terrain cards to trade for one random card.", 450)
-	var selected_cards := []
-	var options := HBoxContainer.new()
-	dialog.content.add_child(options)
+	if has_node("TradeTerrain"): return
+	var hand: Array = state.players[slot].terrain
+	if hand.size() < 3: return
+	var original_tray: Control = root.find_child("TerrainHand", true, false).get_parent()
+	var hand_rect := original_tray.get_global_rect()
+	var dialog := magic_dialog("TradeTerrain", "Trade terrain", "Drag or click 3 terrain cards to trade for 1 random card.", 490)
+	var modal: ColorRect = dialog.modal
+	var content: VBoxContainer = dialog.content
+	var background: Control = root
+	var previous_mode := background.process_mode
+	background.process_mode = Node.PROCESS_MODE_DISABLED
+	modal.tree_exiting.connect(func():
+		if is_instance_valid(background): background.process_mode = previous_mode)
+	hand_pages["trade"] = hand_pages.get("terrain", 0)
+
+	var tray := VBoxContainer.new()
+	tray.name = "TradeHand"
+	modal.add_child(tray)
+	tray.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
+	var viewport_size := get_viewport_rect().size
+	tray.offset_left = hand_rect.position.x
+	tray.offset_right = hand_rect.end.x - viewport_size.x
+	tray.offset_top = hand_rect.position.y - viewport_size.y
+	tray.offset_bottom = tray.offset_top + HAND_CARD_SIZE.y + 8
+
+	var drop := panel_box(content, Color("223f3c"))
+	var drop_zone: PanelContainer = drop.get_parent()
+	drop_zone.name = "TradeDropZone"
+	var slots_row := HBoxContainer.new()
+	drop.add_child(slots_row)
+	var offered: Array[String] = []
+	var slots: Array[Button] = []
 	for i in range(3):
-		var picker := OptionButton.new()
-		options.add_child(picker)
-		for card in state.players[slot].terrain: picker.add_item(card.capitalize())
-		picker.select(i)
-		selected_cards.append(picker)
-	button("Trade", func():
-		var indices := []
-		var cards := []
-		for picker in selected_cards:
-			if picker.selected in indices: return
-			indices.append(picker.selected)
-			cards.append(state.players[slot].terrain[picker.selected])
-		dialog.modal.queue_free()
-		act("trade", {"cards":cards}), dialog.content)
-	button("Cancel", dialog.modal.queue_free, dialog.content)
+		var card_slot := Button.new()
+		card_slot.name = "TradeSlot%d" % i
+		card_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		card_slot.custom_minimum_size.y = 52
+		card_slot.tooltip_text = "Click to return this card to your hand."
+		slots_row.add_child(card_slot)
+		slots.append(card_slot)
+	var footer := HBoxContainer.new()
+	footer.alignment = BoxContainer.ALIGNMENT_END
+	content.add_child(footer)
+	var cancel := button("Cancel", modal.queue_free, footer)
+	var trade := primary_button("Trade 3 cards", func():
+		if offered.size() != 3: return
+		modal.queue_free()
+		act("trade", {"cards":offered}), footer, true)
+	var refresh := func(focus_card: String):
+		var remaining := hand.duplicate()
+		for card in offered: remaining.erase(card)
+		for child in tray.get_children():
+			tray.remove_child(child)
+			child.queue_free()
+		trade.disabled = offered.size() != 3
+		for i in range(slots.size()):
+			slots[i].disabled = i >= offered.size()
+			slots[i].text = "Drop card here" if slots[i].disabled else offered[i].capitalize() + "  ×"
+		show_hand(tray, {"terrain":remaining}, board_view, false, drop_zone, modal.get_meta("offer_card"))
+		var restore_focus := func():
+			if not is_instance_valid(tray) or not tray.is_inside_tree(): return
+			var face := tray.find_child(focus_card.capitalize().replace(" ", "") + "Card", true, false)
+			if is_instance_valid(face) and face.is_visible_in_tree(): face.grab_focus()
+			else: cancel.grab_focus()
+		if not trade.disabled: trade.grab_focus()
+		else: restore_focus.call_deferred()
+	var offer := func(card: String):
+		if offered.size() >= 3 or offered.count(card) >= hand.count(card): return
+		offered.append(card)
+		refresh.call(card)
+	modal.set_meta("offer_card", offer)
+	for i in range(slots.size()):
+		slots[i].pressed.connect(func():
+			var card := offered[i]
+			offered.remove_at(i)
+			refresh.call(card))
+	refresh.call("")
 
 func choose_steal(slot: int) -> void:
 	var dialog := magic_dialog("StealCard", "STEAL A CARD", "Choose a racer. Your movement this turn is capped at one point.", 440)
@@ -2090,6 +2362,10 @@ func choose_steal(slot: int) -> void:
 	button("Cancel", dialog.modal.queue_free, dialog.content)
 
 func show_game() -> void:
+	var trade := get_node_or_null("TradeTerrain")
+	if trade != null:
+		remove_child(trade)
+		trade.queue_free()
 	if state.phase == "character":
 		show_character_selection()
 		return
@@ -2097,11 +2373,16 @@ func show_game() -> void:
 		show_opening()
 		return
 	var slot: int = get_meta("slot", 0)
+	var existing_roll := get_node_or_null("RollOverlay")
+	if existing_roll != null and (state.phase != "move" or current_player() != slot):
+		remove_child(existing_roll)
+		existing_roll.queue_free()
 	var existing_encounter := get_node_or_null("EncounterDialog")
 	if existing_encounter != null and state.phase == "encounter" and current_player() == slot:
 		refresh_encounter(slot)
 		existing_encounter = get_node_or_null("EncounterDialog")
 		if existing_encounter != null and existing_encounter.get_meta("rolling", false): return
+	discard_drop_button = null
 	var keep_track: bool = is_instance_valid(track_panel) and board_view.large_tiles == not fit_track
 	if keep_track:
 		var track_container := track_panel.get_parent()
@@ -2114,15 +2395,21 @@ func show_game() -> void:
 			track_scroll_offset = track_scroll.scroll_horizontal
 		track_scroll_ready = false
 		clear_ui()
+	var roll_seq: int = state.get("sound_seq", -1)
 	var new_movement_roll: bool = state.phase == "move" and last_drawn_phase not in ["move", "encounter"]
-	var show_roll: bool = new_movement_roll and current_player() == slot and not state.rolls[slot].is_empty()
+	var rerolled_die := -1
+	if state.phase == "move" and not new_movement_roll and roll_seq != last_drawn_roll_seq and state.get("sound_event") == "roll":
+		var rerolled: Array = state.get("movement_rerolled", [])
+		if not rerolled.is_empty(): rerolled_die = int(rerolled.back())
+	last_drawn_roll_seq = roll_seq
 	var visible_state := state_for_seat(slot) if multiplayer.is_server() else state
 	var header := HBoxContainer.new()
 	root.add_child(header)
 	compact_label(header, "FUNNY STEPS", 25, Color("ffcf74"))
 	if not notice.is_empty(): compact_label(header, notice.replace("\n", " "), 15, Color("ffcf74"))
-	text_label(header, "Esc · Settings", 13, Color("bed0e4"))
-	text_label(header, "ROUND %d   •   %s %s (YOU)" % [state.round, BOARD.PLAYER_ICONS[slot], BOARD.PLAYER_NAMES[slot]], 14, COLORS[slot])
+	var round_label := text_label(header, "Round %d" % state.round, 14, Color("bed0e4"))
+	round_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	button("Settings", audio_settings.open_settings, header).tooltip_text = "Esc"
 	show_turn_status(slot, visible_state.message)
 	var players_row := HBoxContainer.new()
 	players_row.add_theme_constant_override("separation", 8)
@@ -2132,10 +2419,10 @@ func show_game() -> void:
 	for p in range(state.players.size()):
 		var card := panel_box(players_row, Color("203449") if state.phase != "guess" and state.phase != "won" and current_player() == p else Color("1b2b3d"))
 		card.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		if p == slot:
+		if p == slot or (state.phase != "won" and current_player() == p):
 			var outline: StyleBoxFlat = card.get_parent().get_theme_stylebox("panel").duplicate()
 			outline.border_color = COLORS[p]
-			outline.set_border_width_all(2)
+			outline.set_border_width(SIDE_TOP, 3)
 			card.get_parent().add_theme_stylebox_override("panel", outline)
 		player_panels.append(card.get_parent())
 		player_panel_styles.append(card.get_parent().get_theme_stylebox("panel"))
@@ -2159,16 +2446,17 @@ func show_game() -> void:
 		stat_marker(stats, "%s %d/%d" % [HEALTH_ICON, pl.hp, pl.max_hp], "%d of %d hit points" % [pl.hp, pl.max_hp], Color("ff9fa7"), 13)
 		stat_marker(stats, "%s %d/%d" % [MANA_ICON, pl.mana, pl.max_mana], "%d of %d mana" % [pl.mana, pl.max_mana], Color("d5b8ff"), 13)
 		stat_marker(stats, "%s %d" % [ATTACK_ICON, pl.damage], "%d base attack damage" % pl.damage, Color("ffda96"), 13)
+		if p == slot and pl.rerolls > 0:
+			stat_marker(stats, "%s %d" % [REROLL_ICON, pl.rerolls], "%d rerolls available" % pl.rerolls, Color("d5b8ff"), 13)
 		var acting: bool = current_player() == p
 		var live: bool = acting and state.phase == "move"
 		var phase_note := ""
 		if acting:
 			phase_note = {"terrain":"Choosing terrain", "magic":"Choosing a spell or roll", "move":"Moving", "encounter":"Facing a monster", "won":"Winner"}.get(state.phase, "")
 		var terrain: String = pl.activity[0]
-		var terrain_line := "Round %d  ·  %s" % [state.round, terrain]
-		if acting and state.phase == "terrain": terrain_line = "Round %d  ·  Choosing terrain" % state.round
-		elif phase_note != "" and not live: terrain_line += "  ·  " + phase_note
-		compact_label(card, terrain_line, 12, Color("a9e0bf"))
+		var activity := compact_label(card, phase_note if acting else terrain, 12, Color("a9e0bf"))
+		if acting and phase_note != terrain:
+			activity.tooltip_text = "%s · %s" % [phase_note, terrain]
 		var progress_row := MarginContainer.new()
 		card.add_child(progress_row)
 		var hidden := compact_label(progress_row, "◌  Hidden", 12, Color("a9e0bf"))
@@ -2192,14 +2480,17 @@ func show_game() -> void:
 		var result_label := compact_label(dice_row, outcome, 13, Color("ffdc8e") if live else Color("e6eef8"))
 		result_label.tooltip_text = "Round %d · %s · %s" % [turn_round, outcome, "No spell" if spell in ["", "no magic"] else spell]
 		var dice: Array = state.rolls[p]
-		for result in dice:
+		for i in range(dice.size()):
 			var die = DIE.new()
-			die.value = result
+			die.value = dice[i]
 			dice_row.add_child(die)
-			if new_movement_roll and current_player() == p:
+			if live and (new_movement_roll or i == rerolled_die):
 				die.pivot_offset = Vector2(14, 14)
-				die.scale = Vector2(0.64, 0.64)
-				die.create_tween().tween_property(die, "scale", Vector2.ONE, 0.28).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+				die.scale = Vector2.ONE * 0.76
+				die.rotation = -0.2 if i % 2 == 0 else 0.2
+				var settle := die.create_tween().set_parallel(true).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+				settle.tween_property(die, "scale", Vector2.ONE, 0.32)
+				settle.tween_property(die, "rotation", 0.0, 0.32)
 	var can_place_terrain: bool = state.phase == "terrain" and current_player() == slot
 	if not can_place_terrain or selected not in state.players[slot].terrain: selected = ""
 	var can_play_magic: bool = state.phase == "magic" and current_player() == slot
@@ -2207,12 +2498,13 @@ func show_game() -> void:
 	if keep_track:
 		root.move_child(track_panel.get_parent(), 3)
 	else:
-		create_track(slot)
+		create_track()
 	var board = board_view
 	last_drawn_phase = state.phase
 	board.spell_actor = slot
 	board.accepts_terrain = can_place_terrain
 	board.placing = can_place_terrain and selected != ""
+	board.selected_terrain = selected if board.placing else ""
 	var can_move: bool = state.phase == "move" and current_player() == slot
 	board.move_options = available_moves(slot) if can_move else {}
 	board.reachable_tiles = reachable_moves(slot) if can_move else {}
@@ -2240,74 +2532,53 @@ func show_game() -> void:
 	var action_row := HBoxContainer.new()
 	action_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	action.add_child(action_row)
-	var hand_status := VBoxContainer.new()
-	hand_status.custom_minimum_size.x = 145
-	hand_status.alignment = BoxContainer.ALIGNMENT_CENTER
-	action_row.add_child(hand_status)
+	action_row.add_theme_constant_override("separation", 10)
 	var hand := VBoxContainer.new()
+	hand.alignment = BoxContainer.ALIGNMENT_CENTER
 	hand.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	action_row.add_child(hand)
 	show_hand(hand, state.players[slot], board, can_place_terrain)
-	var guidance_row := HBoxContainer.new()
-	var guidance_font := guidance_row.get_theme_font("font", "Button")
-	var guidance_font_size := guidance_row.get_theme_font_size("font_size", "Button")
-	var guidance_padding := guidance_row.get_theme_stylebox("normal", "Button").get_minimum_size().y
-	guidance_row.custom_minimum_size.y = ceilf(guidance_font.get_height(guidance_font_size)) + guidance_padding
-	hand.add_child(guidance_row)
-	var guidance := compact_label(guidance_row, "", 13, Color("e9bdff"))
-	guidance.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	if is_my_turn and state.phase in ["magic", "move", "encounter"] and state.players[slot].rerolls > 0:
-		stat_marker(hand_status, "%s  %d" % [REROLL_ICON, state.players[slot].rerolls], "%d rerolls available" % state.players[slot].rerolls, Color("d5b8ff"), 17)
 	var controls := VBoxContainer.new()
+	controls.alignment = BoxContainer.ALIGNMENT_CENTER
 	# Reserve room for Roll, Discard, and both character abilities in every phase.
 	controls.add_theme_constant_override("separation", 4)
 	var button_font := controls.get_theme_font("font", "Button")
 	var button_font_size := controls.get_theme_font_size("font_size", "Button")
 	var button_padding := controls.get_theme_stylebox("normal", "Button").get_minimum_size().y
 	var button_height := ceilf(button_font.get_height(button_font_size)) + button_padding
-	var controls_height := 3 * button_height + maxf(32, button_height) + 3 * controls.get_theme_constant("separation")
+	var controls_height := 2 * button_height + maxf(38, button_height) + maxf(32, button_height) + 3 * controls.get_theme_constant("separation")
 	controls.custom_minimum_size = Vector2(170, controls_height)
 	controls.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	action_row.add_child(controls)
 	if state.phase == "won":
 		compact_label(controls, state.message, 16, Color("ffcf74"))
-		if multiplayer.is_server(): button("Race again", start_game, controls)
+		if multiplayer.is_server(): primary_button("Race again", start_game, controls)
 		button("Back to lobby", func(): return_to_lobby(), controls)
 	elif current_player() != slot:
 		text_label(controls, "Waiting for\n" + BOARD.PLAYER_NAMES[current_player()], 14, COLORS[current_player()])
 	elif state.phase == "terrain":
 		var turn_button := button("Skip terrain", func(): selected = ""; act("skip"), controls)
-		turn_button.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		turn_button.custom_minimum_size.y = 38
+		if state.players[slot].terrain.is_empty(): turn_button.theme_type_variation = &"PrimaryButton"
 	elif state.phase == "magic":
-		var turn_button := button("⚄  Roll", func(): act("roll", {"effect":""}), controls)
-		turn_button.tooltip_text = "Roll without casting a spell."
-		turn_button.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		var discard_button := button("%s  Discard" % REROLL_ICON, func(): choose_magic_discard(slot), controls, state.players[slot].magic.is_empty())
-		discard_button.tooltip_text = "Discard a spell to earn one reroll."
-		discard_button.custom_minimum_size.y = 32
-		show_ability_controls(controls, slot, visible_state)
-		match magic_choice:
-			"telekinesis":
-				guidance.text = "Click an outlined obstacle to push it and roll." if not board.spell_tiles.is_empty() else "No obstacles can be pushed in range."
-			"nuke":
-				guidance.text = "Click an outlined tile to turn it into Wasteland and roll."
-			"wormhole":
-				guidance.text = "Click a highlighted tile to place a portal, then roll."
-			"smash":
-				guidance.text = "Click an adjacent stone to break it and end your turn."
-		guidance.tooltip_text = guidance.text
+		var turn_button: Button
 		if magic_choice in BOARD.TILE_SPELLS:
-			var cancel := button("×", func(): choose_magic(magic_choice, slot), guidance_row)
-			cancel.tooltip_text = "Cancel " + magic_choice.capitalize()
+			turn_button = button("Cancel " + magic_choice.capitalize(), func(): choose_magic(magic_choice, slot), controls)
+			if board.spell_tiles.is_empty(): turn_button.tooltip_text = "No targets in range."
+		else:
+			turn_button = primary_button("⚄  Roll dice", func(): act("roll", {"effect":""}), controls)
+			turn_button.tooltip_text = "Roll without casting a spell."
+		turn_button.custom_minimum_size.y = 38
+		discard_drop_button = button("Discard for reroll", func(): choose_magic_discard(slot), controls, state.players[slot].magic.is_empty())
+		discard_drop_button.tooltip_text = "Drop a spell here or click to choose one. Each discard earns one reroll."
+		discard_drop_button.custom_minimum_size.y = 32
+		show_ability_controls(controls, slot, visible_state)
 	elif state.phase == "move":
-		if state.steps == 0 and state.players[slot].rerolls > 0:
-			for die in range(state.rolls[slot].size()):
-				if die not in state.movement_rerolled:
-					var caption := "Reroll %d" % state.rolls[slot][die] if state.rolls[slot].size() == 1 else "Reroll die %d (%d)" % [die + 1, state.rolls[slot][die]]
-					button(caption, func(): act("reroll_movement", {"die":die}), controls)
+		var reroll := add_movement_rerolls(controls, slot)
 		var turn_button := button("End turn", func(): act("end"), controls)
-		turn_button.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	if show_roll: show_roll_overlay(slot)
+		turn_button.custom_minimum_size.y = 38
+		if board.move_options.is_empty() and reroll == null: turn_button.theme_type_variation = &"PrimaryButton"
+		if new_movement_roll or rerolled_die >= 0: show_roll_overlay(slot, rerolled_die)
 	refresh_encounter(slot)
 	var encounter_notice: Dictionary = visible_state.get("encounter_notice", {})
 	var notice_id: int = encounter_notice.get("id", 0)
@@ -2382,7 +2653,7 @@ func show_encounter(slot: int, rolling: bool, initial_racer_hp: int, initial_mon
 	var encounter: Dictionary = state.encounter
 	var monster: Dictionary = ENCOUNTERS.BY_TERRAIN[encounter.monster]
 	var player: Dictionary = state.players[slot]
-	var dialog := magic_dialog("EncounterDialog", "", "", 628)
+	var dialog := magic_dialog("EncounterDialog", "Monster encounter", "", 628)
 	var modal: ColorRect = dialog.modal
 	modal.set_meta("encounter_state", encounter.duplicate(true))
 	var racer_hp: int = 0 if encounter.get("defeated", false) else player.hp
@@ -2440,8 +2711,16 @@ func show_encounter(slot: int, rolling: bool, initial_racer_hp: int, initial_mon
 			content.move_child(outcome, actions.get_index())
 		reveal_combat_health(racer_meter, racer_hp)
 		reveal_combat_health(monster_meter, encounter.health)
-		show_encounter_actions(actions, encounter, int(monster.target), int(player.rerolls))
 		modal.set_meta("rolling", false)
+		if pending and not encounter_can_reroll(encounter, int(monster.target), int(player.rerolls)):
+			var confirmed: Dictionary = encounter.pending.duplicate()
+			var confirm := func():
+				if not is_instance_valid(modal) or get_node_or_null("EncounterDialog") != modal: return
+				if state.phase == "encounter" and current_player() == slot and state.encounter.get("pending") == confirmed:
+					act("keep_roll")
+			confirm.call_deferred()
+		else:
+			show_encounter_actions(actions, encounter, int(monster.target), int(player.rerolls))
 	if rolling:
 		var animation := animate_dice(modal, [die], [last.value])
 		animation.tween_callback(func():
@@ -2458,9 +2737,9 @@ func show_encounter_actions(actions: HBoxContainer, encounter: Dictionary, attac
 	if encounter.has("result"):
 		primary = button("Continue", submit.bind("continue_encounter"), actions)
 	elif encounter.has("pending"):
+		if not encounter_can_reroll(encounter, attack_target, rerolls): return
 		primary = button("✓  Keep roll", submit.bind("keep_roll"), actions)
-		if rerolls > 0 and not encounter.pending.rerolled:
-			button("%s  Reroll (%d)" % [REROLL_ICON, rerolls], submit.bind("reroll"), actions)
+		primary = button("%s  Reroll (%d)" % [REROLL_ICON, rerolls], submit.bind("reroll"), actions)
 	else:
 		var next_target := combat_target(encounter, encounter.step, attack_target)
 		var caption := "%s  Attack" % ATTACK_ICON if encounter.step == "fight" else "%s  Block" % BLOCK_ICON
@@ -2471,11 +2750,18 @@ func show_encounter_actions(actions: HBoxContainer, encounter: Dictionary, attac
 	for child in actions.get_children():
 		child.custom_minimum_size.y = 44
 		child.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		style_encounter_button(child, child == primary)
+	primary.theme_type_variation = &"PrimaryButton"
 	primary.grab_focus()
 
+func encounter_can_reroll(encounter: Dictionary, attack_target: int, rerolls: int) -> bool:
+	var pending: Dictionary = encounter.pending
+	return rerolls > 0 and not pending.rerolled and pending.value < combat_target(encounter, pending.action, attack_target)
+
 func combat_target(encounter: Dictionary, verb: String, attack_target: int) -> int:
-	return {"fight":attack_target, "block":ENCOUNTERS.BLOCK_TARGET, "avoid":ENCOUNTERS.avoid_target(encounter)}[verb]
+	match verb:
+		"fight": return attack_target
+		"block": return ENCOUNTERS.BLOCK_TARGET
+		_: return ENCOUNTERS.avoid_target(encounter)
 
 func combat_roll_result(roll: Dictionary, target: int, pending: bool) -> String:
 	if roll.is_empty(): return ""
@@ -2501,22 +2787,3 @@ func add_encounter_die(parent: Control, value: int) -> Control:
 	die.scale = Vector2(2, 2)
 	wrapper.add_child(die)
 	return die
-
-func style_encounter_button(choice: Button, primary: bool) -> void:
-	var base := StyleBoxFlat.new()
-	base.bg_color = Color("ffcf74") if primary else Color("293e52")
-	base.set_corner_radius_all(6)
-	var focused: StyleBoxFlat = base.duplicate()
-	focused.bg_color = Color("ffe3a8") if primary else Color("41617b")
-	var disabled: StyleBoxFlat = base.duplicate()
-	disabled.bg_color = Color("233348")
-	choice.add_theme_stylebox_override("normal", base)
-	choice.add_theme_stylebox_override("hover", focused)
-	choice.add_theme_stylebox_override("pressed", focused)
-	choice.add_theme_stylebox_override("disabled", disabled)
-	choice.add_theme_stylebox_override("focus", StyleBoxEmpty.new())
-	var ink := Color("182434") if primary else Color("e6eef8")
-	for color_name in ["font_color", "font_hover_color", "font_focus_color", "font_pressed_color"]:
-		choice.add_theme_color_override(color_name, ink)
-	choice.focus_entered.connect(func(): choice.add_theme_stylebox_override("normal", focused))
-	choice.focus_exited.connect(func(): choice.add_theme_stylebox_override("normal", base))
