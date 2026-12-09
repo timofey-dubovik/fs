@@ -5,8 +5,9 @@ signal terrain_dropped(card: String, x: int, y: int)
 signal move_clicked(option: Dictionary)
 
 const ENCOUNTERS = preload("res://scripts/encounters.gd")
+const CARVED_ART = preload("res://scripts/carved_board_art.gd")
 const TERRAIN_COLORS := {
-	"stone": Color("bac9dc"), "pit": Color("f2aa82"), "marsh": Color("8adbbb"),
+	"stone": Color("bac9dc"), "pit": Color("f2aa82"), "frozen_pit": Color("8bcadf"), "marsh": Color("8adbbb"),
 	"swamp": Color("c0cf78"), "ice": Color("a4e8ff"), "cracked_ice": Color("75b3cf"),
 	"quicksand": Color("ecc265"), "meadow": Color("b9ef70"), "bridge": Color("e8b479"), "forest": Color("6dd990"),
 	"wasteland": Color("92989a"), "cursed ground":Color("b48ae9"), "graveyard":Color("9aa7b5"), "snow":Color("d6f3ff"),
@@ -21,6 +22,12 @@ const PLAYER_NAMES := ["Fred", "Ivan", "Ahmed", "Lucia"]
 const PLAYER_ICONS := ["♛", "ϟ", "◆", "✿"]
 
 var game_state: Dictionary = {}
+var carved_style := false:
+	set(value):
+		if value == carved_style: return
+		carved_style = value
+		queue_redraw()
+		if is_instance_valid(overlay): overlay.queue_redraw()
 var large_tiles := true
 var visible_area: Control
 var terrain_descriptions: Dictionary
@@ -104,7 +111,13 @@ func show_combat_notice(notice: Dictionary) -> void:
 
 func update_state(next_state: Dictionary, next_active_player: int) -> void:
 	var monsters_changed: bool = game_state.get("monsters", {}) != next_state.get("monsters", {})
-	var board_changed: bool = game_state.get("boss") != next_state.get("boss") or game_state.get("portals") != next_state.get("portals") or game_state.get("fog_origin") != next_state.get("fog_origin")
+	var board_changed: bool = (
+		game_state.get("boss") != next_state.get("boss")
+		or game_state.get("portals") != next_state.get("portals")
+		or game_state.get("fog_origin") != next_state.get("fog_origin")
+		or game_state.get("terrain_anchors") != next_state.get("terrain_anchors")
+		or game_state.get("frozen_pits") != next_state.get("frozen_pits")
+	)
 	game_state = next_state
 	active_player = next_active_player
 	for p in range(game_state.players.size()):
@@ -137,7 +150,9 @@ func update_state(next_state: Dictionary, next_active_player: int) -> void:
 		for key in game_state.terrain:
 			if terrain_snapshot.get(key) != game_state.terrain[key]:
 				var coordinates := String(key).split(",")
-				terrain_flashes[Vector2i(int(coordinates[0]), int(coordinates[1]))] = game_state.terrain[key]
+				var tile: String = game_state.terrain[key]
+				if tile == "pit" and game_state.get("frozen_pits", {}).has(key): tile = "frozen_pit"
+				terrain_flashes[Vector2i(int(coordinates[0]), int(coordinates[1]))] = tile
 		terrain_flash_started = elapsed
 		terrain_snapshot = game_state.terrain.duplicate()
 		queue_redraw()
@@ -151,34 +166,34 @@ func update_state(next_state: Dictionary, next_active_player: int) -> void:
 func _draw() -> void:
 	var cell := tile_size()
 	var monsters: Dictionary = game_state.get("monsters", {})
+	var terrain: Dictionary = game_state.get("terrain", {})
+	var anchors: Dictionary = game_state.get("terrain_anchors", {})
+	var frozen_pits: Dictionary = game_state.get("frozen_pits", {})
 	var track := Rect2(TRACK_ORIGIN - Vector2(3, 3), Vector2(cell * COLUMNS + 5, cell * LANES + 5))
-	draw_rect(track, Color("122a2c"))
-	draw_rect(track, Color("739b7c"), false)
+	if carved_style:
+		CARVED_ART.draw_frame(self, track)
+	else:
+		draw_rect(track, Color("122a2c"))
+		draw_rect(track, Color("739b7c"), false)
+	var visible_finish_lanes: Array[int] = []
 	for y in range(LANES):
 		for x in range(COLUMNS):
-			var rect := tile_rect(Vector2i(x, y))
+			var position := Vector2i(x, y)
+			var rect := tile_rect(position)
 			var tile_key := "%d,%d" % [x, y]
-			if is_fogged(game_state, Vector2i(x, y)):
+			if is_fogged(game_state, position):
 				draw_rect(rect, Color("111e2c"))
 				continue
-			var tile: String = game_state.terrain.get(tile_key, "")
+			var tile: String = terrain.get(tile_key, "")
+			if tile == "pit" and frozen_pits.has(tile_key): tile = "frozen_pit"
 			var has_boss: bool = x == COLUMNS - 2 and game_state.get("boss", {}).get("hp", 0) > 0
 			var monster: String = "boss" if has_boss else monsters.get(tile_key, "")
-			var color := Color("31534e") if (x + y) % 2 == 0 else Color("385e56")
-			if y % 2 == 1: color = color.lerp(Color("26424f"), 0.42)
-			if x == 0: color = Color("316b64")
-			if x == 49: color = Color("8d693e")
-			if tile != "": color = TERRAIN_COLORS[tile].darkened(0.62)
-			if has_boss: color = color.lerp(Color("61293b"), 0.65)
-			draw_rect(rect, color)
-			if x == 49:
-				draw_finish_tile(rect)
-			elif tile.is_empty() and (x + 1) % 5 == 0:
-				draw_circle(rect.get_center(), 1.8, Color("86ad99"), true, -1, true)
-			if tile != "":
-				var edge: Color = TERRAIN_COLORS[tile].lerp(color, 0.68)
-				draw_rect(rect.grow(-1.5), edge, false, 1.0)
-				draw_terrain(self, tile, rect.get_center(), rect.size.x * 0.37)
+			if carved_style:
+				var artwork := "finish" if x == COLUMNS - 1 else tile
+				if artwork == "finish": visible_finish_lanes.append(y)
+				CARVED_ART.draw_tile(self, rect, artwork, position, anchors.get(tile_key, position), x == 0, has_boss)
+			else:
+				draw_original_tile(rect, tile, position, has_boss)
 			if not monster.is_empty(): draw_monster_glyph(rect, monster)
 			if has_boss: draw_rect(rect.grow(-2.0), Color("ff9e76"), false, 2.0)
 			if game_state.get("portals", {}).has(tile_key):
@@ -186,6 +201,29 @@ func _draw() -> void:
 				var radius := rect.size.x * 0.32
 				draw_arc(center, radius, 0, TAU, 24, Color("edb6ff"), 2.5, true)
 				draw_arc(center, radius * 0.65, 0, TAU, 18, Color("a76dff"), 2.0, true)
+	if not visible_finish_lanes.is_empty():
+		# Snow fog exposes one contiguous span of lanes in any column.
+		var first := visible_finish_lanes[0]
+		var rect := tile_rect(Vector2i(COLUMNS - 1, first))
+		rect.size.y *= visible_finish_lanes.size()
+		CARVED_ART.draw_finish(self, rect, first, visible_finish_lanes.size(), LANES)
+
+func draw_original_tile(rect: Rect2, tile: String, cell: Vector2i, has_boss: bool) -> void:
+	var color := Color("31534e") if (cell.x + cell.y) % 2 == 0 else Color("385e56")
+	if cell.y % 2 == 1: color = color.lerp(Color("26424f"), 0.42)
+	if cell.x == 0: color = Color("316b64")
+	if cell.x == COLUMNS - 1: color = Color("8d693e")
+	if not tile.is_empty(): color = TERRAIN_COLORS[tile].darkened(0.62)
+	if has_boss: color = color.lerp(Color("61293b"), 0.65)
+	draw_rect(rect, color)
+	if cell.x == COLUMNS - 1:
+		draw_finish_tile(rect)
+	elif tile.is_empty() and (cell.x + 1) % 5 == 0:
+		draw_circle(rect.get_center(), 1.8, Color("86ad99"), true, -1, true)
+	if not tile.is_empty():
+		var edge: Color = TERRAIN_COLORS[tile].lerp(color, 0.68)
+		draw_rect(rect.grow(-1.5), edge, false, 1.0)
+		draw_terrain(self, tile, rect.get_center(), rect.size.x * 0.37)
 
 func draw_monster_glyph(rect: Rect2, monster: String) -> void:
 	var glyph: String = ENCOUNTERS.MONSTER_GLYPHS[monster]
@@ -222,10 +260,18 @@ func draw_overlay() -> void:
 			flash.a = pop * 0.95
 			overlay.draw_rect(rect, flash, false, 2.0 + pop * 2.0)
 	if drag_target.x >= 0:
+		var footprint := tile_rect(drag_target)
 		for cell_pos in placement_cells(drag_terrain, drag_target):
 			var target_rect := tile_rect(cell_pos)
-			overlay.draw_rect(target_rect, Color(1.0, 0.79, 0.40, 0.22))
-			overlay.draw_rect(target_rect, Color("ffcf74"), false, 2.0)
+			if carved_style:
+				CARVED_ART.draw_tile(overlay, target_rect, drag_terrain, cell_pos, drag_target, false, false)
+				footprint = footprint.merge(target_rect)
+			else:
+				overlay.draw_rect(target_rect, Color(1.0, 0.79, 0.40, 0.22))
+				overlay.draw_rect(target_rect, Color("ffcf74"), false, 2.0)
+		if carved_style:
+			overlay.draw_rect(footprint, Color(1.0, 0.79, 0.40, 0.10))
+			overlay.draw_rect(footprint, Color("ffcf74"), false, 2.0)
 	elif placing and not selected_terrain.is_empty() and hover_tile.x >= 0:
 		var cells := placement_cells(selected_terrain, hover_tile)
 		var tint := Color("ffcf74") if terrain_fits(game_state, selected_terrain, cells, [], true) else Color("ff858f")
@@ -237,8 +283,8 @@ func draw_overlay() -> void:
 	if not hide_move_highlights:
 		for tile in reachable_tiles:
 			var rect := tile_rect(tile).grow(-1)
-			overlay.draw_rect(rect, Color(0.36, 0.93, 0.72, 0.28))
-			overlay.draw_rect(rect, Color(0.50, 1.0, 0.81, 0.65), false, 1.0)
+			overlay.draw_rect(rect, Color(0.36, 0.93, 0.72, 0.10 if carved_style else 0.28))
+			overlay.draw_rect(rect, Color(0.50, 1.0, 0.81, 0.40 if carved_style else 0.65), false, 1.0)
 	if spell_board_tile.x >= 0 and spell_drag not in TILE_SPELLS:
 		var board_rect := Rect2(TRACK_ORIGIN, Vector2(tile_size() * COLUMNS, tile_size() * LANES))
 		if is_instance_valid(visible_area):
@@ -309,16 +355,30 @@ func draw_move_options() -> void:
 		var option: Dictionary = move_options[tile]
 		var rect := tile_rect(tile)
 		var stops: bool = option.tile == "quicksand"
-		var tint := Color("ffc47c") if stops else Color("87ffdb")
-		var fill := tint
-		fill.a = 0.57 if tile == hover_tile else 0.34
-		overlay.draw_rect(rect.grow(-1), fill)
-		overlay.draw_rect(rect.grow(-1), Color("102e2b"), false, 5.0)
-		overlay.draw_rect(rect.grow(-1), tint, false, 4.0 if tile == hover_tile else 3.0)
+		var tint := Color("ffc47c") if stops else (Color("fff1cc") if carved_style else Color("87ffdb"))
+		if carved_style:
+			draw_carved_move_corners(rect, tint, tile == hover_tile)
+		else:
+			var fill := Color(tint, 0.57 if tile == hover_tile else 0.34)
+			overlay.draw_rect(rect.grow(-1), fill)
+			overlay.draw_rect(rect.grow(-1), Color("102e2b"), false, 5.0)
+			overlay.draw_rect(rect.grow(-1), tint, false, 4.0 if tile == hover_tile else 3.0)
 		var font := ThemeDB.fallback_font
 		var marker := "!" if stops else ("♞" if option.cost == 0 else ("↗" if option.jump else str(option.cost)))
+		if option.forest_stride: marker = "»"
+		if option.get("forest_followup", false): marker = "0"
 		overlay.draw_rect(Rect2(rect.position + Vector2(4, 4), Vector2(16, 16)), Color("122a2c"))
 		overlay.draw_string(font, rect.position + Vector2(7, 17), marker, HORIZONTAL_ALIGNMENT_LEFT, -1, 14, tint)
+
+func draw_carved_move_corners(rect: Rect2, tint: Color, hovered: bool) -> void:
+	var inner := rect.grow(-3.0)
+	var length := minf(inner.size.x * 0.26, 13.0)
+	overlay.draw_rect(inner, Color(tint, 0.19 if hovered else 0.07))
+	for direction: Vector2 in [Vector2.ONE, Vector2(-1, 1), Vector2(1, -1), -Vector2.ONE]:
+		var corner := inner.get_center() - inner.size * direction * 0.5
+		var points := PackedVector2Array([corner + Vector2(direction.x * length, 0), corner, corner + Vector2(0, direction.y * length)])
+		overlay.draw_polyline(points, Color("171819"), 5.0, true)
+		overlay.draw_polyline(points, tint, 3.5 if hovered else 2.5, true)
 
 func draw_finish_tile(rect: Rect2) -> void:
 	var checker := rect.size / 4.0
@@ -395,7 +455,7 @@ static func draw_terrain(canvas: CanvasItem, tile: String, center: Vector2, radi
 			terrain_polygon(canvas, center, radius, [Vector2(-0.58, -0.47), Vector2(0.02, -0.81), Vector2(0.58, -0.53), Vector2(-0.13, -0.25)], light)
 			terrain_polygon(canvas, center, radius, [Vector2(-0.13, -0.25), Vector2(0.58, -0.53), Vector2(0.76, 0.46), Vector2(0.08, 0.66)], shade)
 			terrain_polygon(canvas, center, radius, [Vector2(0.58, 0.54), Vector2(0.82, 0.22), Vector2(1, 0.62), Vector2(0.77, 0.75)], accent.lightened(0.15))
-		"pit":
+		"pit", "frozen_pit":
 			terrain_oval(canvas, center, radius * Vector2(1.0, 0.80), shade)
 			terrain_oval(canvas, center - Vector2(0, 0.08) * radius, radius * Vector2(0.88, 0.64), accent)
 			terrain_oval(canvas, center - Vector2(0, 0.07) * radius, radius * Vector2(0.68, 0.49), Color("22151c"))
@@ -578,7 +638,10 @@ func _get_tooltip(at_position: Vector2) -> String:
 	if move_options.has(tile):
 		var option: Dictionary = move_options[tile]
 		var detail := " · Ends movement" if option.tile == "quicksand" else (" · Gain 1 point" if option.tile == "meadow" else "")
-		return "%s · Costs %d point%s%s%s" % ["Jump here" if option.jump else "Move here", option.cost, "" if option.cost == 1 else "s", detail, monster_note]
+		var action := "Jump here" if option.jump else "Move here"
+		if option.forest_stride: action = "Forest stride · Cross two tiles"
+		if option.get("forest_followup", false): action = "Forest stride · Free second tile"
+		return "%s · Costs %d point%s%s%s" % [action, option.cost, "" if option.cost == 1 else "s", detail, monster_note]
 	var terrain: String = game_state.terrain.get(tile_key, "")
 	if spell_tiles.has(tile):
 		if tile_spell == "smash": return "Break this stone and end your turn"
@@ -594,6 +657,8 @@ func _get_tooltip(at_position: Vector2) -> String:
 	if tile in push_range: return "In Telekinesis range · No available push"
 	if terrain == "" and not monster_note.is_empty(): return monster_note.trim_prefix(" · ")
 	if terrain == "cracked_ice": return "Cracked ice. Turns into a pit when the player leaves." + monster_note
+	if terrain == "pit" and game_state.get("frozen_pits", {}).has(tile_key):
+		return "Frozen pit · Blocks movement. Cross with Jump or a Bridge." + monster_note
 	if terrain == "bridge": return "Bridge · Crosses %s%s" % [game_state.get("bridge_base", {}).get(tile_key, "a hazard"), monster_note]
 	if terrain != "":
 		return "%s · %s%s" % [terrain.capitalize(), terrain_descriptions.get(terrain, ""), monster_note]

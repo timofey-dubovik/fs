@@ -5,7 +5,7 @@ const MAGIC := ["haste", "jump", "agility", "slow", "dual wielding", "telekinesi
 const SPELL_COST := {"haste":2, "jump":2, "agility":1, "slow":2, "dual wielding":3, "telekinesis":1, "nuke":3, "horse":1, "wormhole":3}
 const RACES := {
 	"human":"Trade three terrain cards for one random card.",
-	"elf":"Cross two consecutive forest tiles for one point. +1 damage in forest and meadow.",
+	"elf":"Every pair of consecutive Forest steps costs 1 point, even around corners. +1 damage in forest and meadow.",
 	"gnome":"Take one less damage. +1 damage against a monster with more current HP.",
 	"orc":"Marsh and swamp cost one point. −1 max mana. Break an adjacent stone to end your turn.",
 }

@@ -132,6 +132,27 @@ func check_terrain() -> void:
 	game.show_game()
 	check(game.board_view._get_tooltip(game.board_view.tile_rect(Vector2i(16, 1)).get_center()) == "Hidden by snow fog", "Fogged tiles must not expose their terrain tooltip")
 
+	reset_race("human", "brawler")
+	player = game.state.players[0]
+	player.x = 3
+	player.terrain.assign(["bridge"])
+	game.state.terrain = {"4,0":"ice", "10,0":"snow"}
+	game.state.phase = "move"
+	game.state.points = 5
+	game.state.steps = 0
+	game.perform(0, "move", {"dx":1, "dy":0})
+	check(game.state.terrain.get("4,0") == "cracked_ice" and game.state.frozen_pits.is_empty(), "Occupied ice must crack before it becomes a pit")
+	game.perform(0, "move", {"dx":1, "dy":0})
+	check(game.state.terrain.get("4,0") == "pit" and game.state.frozen_pits.has("4,0"), "Leaving cracked ice must leave a frozen pit with normal pit rules")
+	check(game.movement_option(0, -1, 0).is_empty(), "Frozen pits must block ordinary movement")
+	game.perform(0, "move", {"dx":1, "dy":0})
+	check(game.push_terrain(Vector2i(4, 0)) and game.state.frozen_pits.has("5,0") and not game.state.frozen_pits.has("4,0"), "Telekinesis must move the frozen pit artwork with the pit")
+	player.x = 10
+	snapshot = game.state_for_seat(0)
+	check(not snapshot.frozen_pits.has("5,0"), "Snow fog must hide frozen pit artwork metadata")
+	player.x = 6
+	check(game.place(0, "bridge", 5, 0) and game.state.frozen_pits.is_empty() and game.state.bridge_base.get("5,0") == "pit", "A bridge must cover a frozen pit and clear its artwork")
+
 func check_characters() -> void:
 	reset_race("orc", "wizard")
 	var player: Dictionary = game.state.players[0]
@@ -163,6 +184,42 @@ func check_characters() -> void:
 	game.state.points = 1
 	game.perform(0, "move", {"dx":1,"dy":0,"forest_stride":true})
 	check(player.x == 2 and game.state.index == 1, "An Elf should traverse two forest tiles with one movement point")
+
+	reset_race("elf", "brawler")
+	player = game.state.players[0]
+	player.x = 1
+	game.state.terrain = {"1,0":"forest", "2,0":"forest", "1,1":"forest", "2,1":"forest"}
+	game.state.phase = "move"
+	game.state.steps = 0
+	game.state.points = 1
+	check(game.reachable_moves(0).has(Vector2i(2, 1)), "A Forest corner two steps away must be reachable for one point")
+	game.state.points = 2
+	game.last_drawn_phase = "move"
+	game.show_game()
+	click_move_tile(Vector2i(2, 0))
+	check(player.x == 2 and player.y == 0 and game.state.points == 1, "The first Forest click must cost one point")
+	var second := Vector2i(2, 1)
+	var board = game.board_view
+	check("Free second tile" in board._get_tooltip(board.tile_rect(second).get_center()), "The board must identify the free forest tile")
+	click_move_tile(second)
+	check(player.x == 2 and player.y == 1 and game.state.points == 1, "The second Forest click must be free even when turning")
+	click_move_tile(Vector2i(1, 1))
+	check(player.x == 1 and player.y == 1 and game.state.points == 0 and game.state.index == 0, "The last point must start another Forest pair")
+	check(game.board_view.reachable_tiles.has(Vector2i(1, 0)), "The final Forest tile must be reachable at zero points")
+	check(not game.board_view.move_options.has(Vector2i(0, 1)), "The free step must stay in Forest")
+	check(game.state_for_seat(0).get("forest_followup") == true and not game.state_for_seat(1).has("forest_followup"), "Only the moving Elf should receive the free step in the online state")
+	click_move_tile(Vector2i(1, 0))
+	check(player.x == 1 and player.y == 0 and game.state.index == 1, "An Elf must be able to circle all four tiles for two points")
+
+func click_move_tile(tile: Vector2i) -> void:
+	var board = game.board_view
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.position = board.tile_rect(tile).get_center()
+	click.pressed = true
+	board._gui_input(click)
+	click.pressed = false
+	board._gui_input(click)
 
 func check_patrol_and_event() -> void:
 	reset_race("human", "brawler")

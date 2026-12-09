@@ -17,6 +17,7 @@ var update_request: HTTPRequest
 @onready var game = get_parent()
 
 func _ready() -> void:
+	set_process(false)
 	# Only installed Windows builds with a separate adjacent package can update.
 	if OS.get_name() != "Windows" or "--server" in OS.get_cmdline_user_args(): return
 	package_path = OS.get_executable_path().get_basename() + ".pck"
@@ -59,7 +60,7 @@ func maybe_offer() -> void:
 	if available.is_empty() or dismissed or busy or not game.state.is_empty() or game.has_rules_editor(): return
 	if is_instance_valid(game.lobby) and game.lobby.online: return
 	if is_instance_valid(game.audio_settings) and game.audio_settings.is_settings_open(): return
-	_show_dialog("Update available", "A newer version is available. Update now? The game will restart.", true)
+	_show_dialog("Update available", "The game will restart after the update is installed.", true)
 
 func _show_dialog(title: String, detail: String, offer: bool) -> void:
 	_close_dialog()
@@ -78,18 +79,28 @@ func _show_dialog(title: String, detail: String, offer: bool) -> void:
 	box.get_parent().custom_minimum_size.x = 460
 	box.add_theme_constant_override("separation", 12)
 	game.text_label(box, title, 25, Color("ffcf74"))
+	if available.has("version"):
+		var current := str(ProjectSettings.get_setting("application/config/version", ""))
+		game.text_label(box, "Installed %s  →  Available %s" % [current, available.version], 17, Color("bed0e4"))
 	status_label = game.text_label(box, detail, 16, Color("e6eef8"), true)
-	if offer:
+	if busy:
+		progress = ProgressBar.new()
+		progress.max_value = float(available.size)
+		progress.custom_minimum_size.y = 20
+		box.add_child(progress)
+	elif not available.is_empty():
 		var row := HBoxContainer.new()
 		box.add_child(row)
 		var later: Button = game.button("Later", func(): dismissed = true; _close_dialog(), row)
 		later.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		var update: Button = game.button("Update now", _start_download, row)
+		var update: Button = game.primary_button("Update & restart" if offer else "Retry", _start_download, row)
 		update.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	elif not busy:
+		later.grab_focus()
+	else:
 		game.button("Close", func(): dismissed = true; _close_dialog(), box)
 
 func _close_dialog() -> void:
+	set_process(false)
 	if is_instance_valid(layer): layer.queue_free()
 	layer = null
 	status_label = null
@@ -111,6 +122,12 @@ func _start_download() -> void:
 	if error != OK:
 		update_request.queue_free()
 		_download_failed("Could not start the download.")
+	else:
+		set_process(true)
+
+func _process(_delta: float) -> void:
+	if is_instance_valid(progress) and is_instance_valid(update_request):
+		progress.value = update_request.get_downloaded_bytes()
 
 func _download_finished(result: int, status: int, _headers: PackedStringArray, _body: PackedByteArray) -> void:
 	update_request.queue_free()

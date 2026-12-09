@@ -6,11 +6,13 @@ signal drag_cancelled
 signal card_clicked(card: String)
 
 const BOARD = preload("res://scripts/board.gd")
+const CARVED_ART = preload("res://scripts/carved_board_art.gd")
 
 var terrain := ""
 var is_spell := false
 var drag_as_card := false
 var measure_tile: Callable
+var preview_board: Control
 var lifted_card: Control
 var press_position: Vector2
 var card_moved := false
@@ -60,9 +62,14 @@ func draw_obstacle_preview() -> void:
 		lifted_card.draw_string(ThemeDB.fallback_font, Vector2(8, preview_rect.size.y * 0.7), icon, HORIZONTAL_ALIGNMENT_LEFT, -1, int(preview_rect.size.y * 0.65), accent)
 		return
 	var cell := float(measure_tile.call())
+	var carved: bool = is_instance_valid(preview_board) and preview_board.carved_style
 	for offset in BOARD.placement_cells(terrain, Vector2i.ZERO):
-		var rect := Rect2(Vector2(offset) * cell, Vector2.ONE * (cell - 1.0))
-		draw_preview_tile(rect, accent)
+		if carved:
+			var rect := Rect2(Vector2(offset) * cell, Vector2.ONE * cell).intersection(preview_rect)
+			CARVED_ART.draw_tile(lifted_card, rect, terrain, offset, Vector2i.ZERO, false, false)
+		else:
+			var rect := Rect2(Vector2(offset) * cell, Vector2.ONE * (cell - 1.0))
+			draw_preview_tile(rect, accent)
 
 func draw_preview_tile(rect: Rect2, accent: Color) -> void:
 	lifted_card.draw_rect(rect, accent.darkened(0.7))
@@ -96,6 +103,8 @@ func move_lifted_card(canvas_position: Vector2) -> void:
 	var offset := lifted_card.size * 0.5 if drag_as_card else Vector2.ONE * (float(measure_tile.call()) - 1.0) / 2.0
 	lifted_card.global_position = canvas_position - offset
 	drag_updated.emit(terrain, canvas_position)
+	if is_instance_valid(preview_board) and preview_board.carved_style:
+		lifted_card.visible = preview_board.drag_target.x < 0
 
 func cancel_drag() -> void:
 	clear_lifted_card()

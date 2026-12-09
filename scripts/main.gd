@@ -75,6 +75,7 @@ var last_followed_x := -1
 var lobby
 var audio_settings
 var updater
+var guess_entry: LineEdit
 var rules_editor
 var solo_rules := RUN_RULES.defaults()
 var solo_racers := RUN_RULES.MAX_RACERS
@@ -198,16 +199,28 @@ func show_lobby() -> void:
 	var menu := panel_box(center, Color("203744"))
 	menu.get_parent().custom_minimum_size.x = 570
 	menu.add_theme_constant_override("separation", 14)
+	text_label(menu, "Funny Steps", 56, Color("ffcf74")).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	var preview := Control.new()
 	preview.custom_minimum_size.y = 102
 	preview.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	menu.add_child(preview)
 	preview.draw.connect(draw_menu_track.bind(preview))
-	text_label(menu, "Funny Steps", 56, Color("ffcf74")).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	text_label(menu, "Race to the finish. Change the track as you go.", 18, Color("d4e5ef")).horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	if notice != "": text_label(menu, notice, 15, Color("ffcf74"), true)
-	primary_button("Play solo", open_solo_rules, menu).custom_minimum_size.y = 48
-	button("Browse multiplayer lobbies", lobby.connect_online, menu).custom_minimum_size.y = 45
+	var modes := HBoxContainer.new()
+	modes.add_theme_constant_override("separation", 12)
+	menu.add_child(modes)
+	var solo := panel_box(modes, Color("29443f"))
+	var multiplayer_menu := panel_box(modes, Color("243b4a"))
+	for mode: VBoxContainer in [solo, multiplayer_menu]:
+		mode.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		mode.add_theme_constant_override("separation", 8)
+	text_label(solo, "Solo", 22)
+	text_label(solo, "Race against bots", 15, Color("bed0e4"))
+	primary_button("Play solo", open_solo_rules, solo).custom_minimum_size.y = 44
+	text_label(multiplayer_menu, "Multiplayer", 22)
+	text_label(multiplayer_menu, "Join or create a lobby", 15, Color("bed0e4"))
+	button("Browse lobbies", lobby.connect_online, multiplayer_menu).custom_minimum_size.y = 44
 	var version_label := Label.new()
 	version_label.text = "v" + str(ProjectSettings.get_setting("application/config/version"))
 	version_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
@@ -327,6 +340,7 @@ func start_game(rules: Dictionary = {}, choose_characters := true) -> void:
 	track_scroll_ready = false
 	track_panel = null
 	state = {"phase":"guess", "players":[], "terrain":{}, "terrain_anchors":{}, "bridge_base":{}, "placed_this_turn":{}, "monsters":{}, "monster_health":{}, "monster_stats":{}, "monster_homes":{}, "curses":{}, "next_curse_id":0, "portals":{}, "portal_exits":{}, "boss":ENCOUNTERS.stats("boss"), "encounter":{}, "terrain_deck":RUN_RULES.shuffled_deck(rules, "terrain"), "magic_deck":RUN_RULES.shuffled_deck(rules, "magic"), "terrain_discard":[], "magic_discard":[], "guesses":{}, "order":[], "index":0, "round":1, "points":0, "effect":"", "jumped":false, "message":"Choose a number from 1 to 100.", "log":[], "rolls":[[], [], [], []]}
+	state.frozen_pits = {}
 	shown_encounter_notice = 0
 	for i in range(peers.size()):
 		var player := {"x":0, "y":i, "terrain":[], "magic":[], "placement":"", "slow":0, "activity": ["Waiting to place terrain"], "last_activity": []}
@@ -503,10 +517,12 @@ func change_terrain(card: String, destination: Array[Vector2i], source: Array[Ve
 		var cell_key := key(destination[0].x, destination[0].y)
 		state.bridge_base[cell_key] = state.terrain[cell_key]
 	var owners := {}
+	var moving_frozen_pit: bool = card == "pit" and not source.is_empty() and state.frozen_pits.has(key(source[0].x, source[0].y))
 	var curse_patch: int = state.curses.get(key(source[0].x, source[0].y), 0) if not source.is_empty() else 0
 	var moved_monsters := {}
 	for cell in source:
 		var cell_key := key(cell.x, cell.y)
+		state.frozen_pits.erase(cell_key)
 		if state.monsters.has(cell_key):
 			moved_monsters[cell + Vector2i.RIGHT] = {"terrain":state.monsters[cell_key], "health":state.monster_health.get(cell_key),
 				"stats":state.monster_stats.get(cell_key), "home":state.monster_homes.get(cell_key, cell) + Vector2i.RIGHT}
@@ -521,6 +537,7 @@ func change_terrain(card: String, destination: Array[Vector2i], source: Array[Ve
 		curse_patch = state.next_curse_id
 	for cell in destination:
 		var cell_key := key(cell.x, cell.y)
+		state.frozen_pits.erase(cell_key)
 		if state.terrain.get(cell_key) != card: remove_monster(cell_key)
 		if moved_monsters.has(cell):
 			var monster: Dictionary = moved_monsters[cell]
@@ -536,6 +553,7 @@ func change_terrain(card: String, destination: Array[Vector2i], source: Array[Ve
 		if card != "cursed ground": state.curses.erase(cell_key)
 		elif not state.curses.has(cell_key): state.curses[cell_key] = curse_patch
 		if owners.has(cell): state.placed_this_turn[cell_key] = owners[cell]
+	if moving_frozen_pit: state.frozen_pits[key(destination[0].x, destination[0].y)] = true
 	state.terrain = terrain
 	return true
 
@@ -562,6 +580,7 @@ func next_move() -> void:
 			var patch: int = growth[tile_key]
 			if change_terrain("cursed ground", [tile], [], true): state.curses[tile_key] = patch
 	state.last_move_meadow = false
+	state.forest_followup = false
 	log_turn(p)
 	var finish_text := "Stayed in place" if state.steps == 0 else "Moved %d step%s" % [state.steps, "" if state.steps == 1 else "s"]
 	if state.get("in_quicksand", false): finish_text += " · Quicksand"
@@ -693,6 +712,7 @@ func relocate_racer(p: int, destination: Vector2i) -> void:
 	var source := key(player.x, player.y)
 	if state.terrain.get(source, "") == "cracked_ice":
 		state.terrain[source] = "pit"
+		state.frozen_pits[source] = true
 		remove_monster(source)
 	var landing := key(destination.x, destination.y)
 	if state.terrain.get(landing, "") == "ice": state.terrain[landing] = "cracked_ice"
@@ -836,7 +856,7 @@ func finish_encounter(p: int) -> void:
 	state.message = "%s finished a monster encounter." % BOARD.PLAYER_NAMES[p]
 	if state.points == 0: next_move()
 
-func track_step(start: Vector2i, direction: Vector2i, jump: bool, player: Dictionary = {}, forest_stride := false, stop_at_boss := true) -> Dictionary:
+func track_step(start: Vector2i, direction: Vector2i, jump: bool, player: Dictionary = {}, forest_stride := false, stop_at_boss := true, forest_followup := false) -> Dictionary:
 	var position := start + direction
 	var first: String = state.terrain.get(key(position.x, position.y), "")
 	if jump:
@@ -851,8 +871,11 @@ func track_step(start: Vector2i, direction: Vector2i, jump: bool, player: Dictio
 	if stop_at_boss and RACE_BOARD.boss_blocks(state, start, position): position.x = RACE_BOARD.BOSS_COLUMN
 	if not RACE_BOARD.walkable(state, position): return {}
 	var tile: String = state.terrain.get(key(position.x, position.y), "")
-	var cost := terrain_cost(tile, player.get("race", ""))
-	return {"position":position, "cost":cost, "tile":tile, "dx":direction.x, "dy":direction.y, "jump":jump, "forest_stride":forest_stride}
+	var elf_forest_step: bool = player.get("race") == "elf" and tile == "forest" and not jump and position != start and direction.length_squared() <= 2
+	var free_step := elf_forest_step and forest_followup and not forest_stride
+	var next_followup := elf_forest_step and (forest_followup if forest_stride else not forest_followup)
+	var cost := 0 if free_step else terrain_cost(tile, player.get("race", ""))
+	return {"position":position, "cost":cost, "tile":tile, "dx":direction.x, "dy":direction.y, "jump":jump, "forest_stride":forest_stride, "forest_followup":free_step, "next_forest_followup":next_followup}
 
 func terrain_cost(tile: String, race := "") -> int:
 	return 2 if tile == "wasteland" or (tile in ["marsh", "swamp"] and race != "orc") else 1
@@ -869,7 +892,7 @@ func movement_option(p: int, dx: int, dy: int, jump := false, forest_stride := f
 	if dx != 0 and dy != 0 and state.effect != "agility": return {}
 	if jump and (state.effect != "jump" or state.jumped or dx != 1 or dy != 0 or forest_stride): return {}
 	if forest_stride and (player.get("race") != "elf" or absi(dx) + absi(dy) != 1): return {}
-	var option := track_step(Vector2i(player.x, player.y), direction, jump, player, forest_stride)
+	var option := track_step(Vector2i(player.x, player.y), direction, jump, player, forest_stride, true, state.get("forest_followup", false))
 	return option if not option.is_empty() and state.points >= option.cost else {}
 
 func available_moves(p: int) -> Dictionary:
@@ -891,7 +914,7 @@ func reachable_moves(p: int) -> Dictionary:
 	if state.effect == "horse": return available_moves(p)
 	var player: Dictionary = state.players[p]
 	var start := Vector2i(player.x, player.y)
-	var queue := [{"pos":start, "points":int(state.points), "jumped":bool(state.jumped), "ice":{}}]
+	var queue := [{"pos":start, "points":int(state.points), "jumped":bool(state.jumped), "ice":{}, "forest_followup":state.get("forest_followup", false)}]
 	var best := {}
 	var reachable := {}
 	var cursor := 0
@@ -900,14 +923,14 @@ func reachable_moves(p: int) -> Dictionary:
 	while cursor < queue.size():
 		var step: Dictionary = queue[cursor]
 		cursor += 1
-		if step.points <= 0: continue
+		if step.points <= 0 and not step.forest_followup: continue
 		var options: Array[Dictionary] = []
 		for direction: Vector2i in directions:
-			options.append(track_step(step.pos, direction, false, player))
+			options.append(track_step(step.pos, direction, false, player, false, true, step.forest_followup))
 			if direction == Vector2i.RIGHT and state.effect == "jump" and not step.jumped:
 				options.append(track_step(step.pos, direction, true, player))
 			if player.get("race") == "elf" and direction in RACE_BOARD.DIRECTIONS:
-				options.append(track_step(step.pos, direction, false, player, true))
+				options.append(track_step(step.pos, direction, false, player, true, true, step.forest_followup))
 		for option in options:
 			if option.is_empty(): continue
 			var dest: Vector2i = option.position
@@ -926,10 +949,10 @@ func reachable_moves(p: int) -> Dictionary:
 			var jumped: bool = step.jumped or option.jump
 			var ice_keys: Array = ice.keys()
 			ice_keys.sort()
-			var signature := "%s:%s:%s" % [tile_key, jumped, str(ice_keys)]
+			var signature := "%s:%s:%s:%s" % [tile_key, jumped, str(ice_keys), option.next_forest_followup]
 			if best.get(signature, -1) >= remaining: continue
 			best[signature] = remaining
-			queue.append({"pos":dest, "points":remaining, "jumped":jumped, "ice":ice})
+			queue.append({"pos":dest, "points":remaining, "jumped":jumped, "ice":ice, "forest_followup":option.next_forest_followup})
 	reachable.erase(start)
 	return reachable
 
@@ -1099,6 +1122,7 @@ func start_movement(p: int, data: Dictionary) -> void:
 	state.effect = effect
 	state.jumped = false
 	state.steps = 0
+	state.forest_followup = false
 	state.last_move_meadow = false
 	state.in_quicksand = false
 	state.movement_rerolled = []
@@ -1160,6 +1184,7 @@ func move_racer(p: int, data: Dictionary) -> void:
 	if player.activity.size() > 2: player.activity[2] = move_text
 	else: player.activity.append(move_text)
 	state.points -= option.cost
+	state.forest_followup = false
 	state.last_move_meadow = tile == "meadow"
 	if tile == "meadow" and state.effect != "horse" and not state.get("steal_cap", false):
 		state.points += 1
@@ -1171,6 +1196,9 @@ func move_racer(p: int, data: Dictionary) -> void:
 	state.steps += 1
 	if option.jump: state.jumped = true
 	if begin_encounter(p, arrived): return
+	state.forest_followup = option.next_forest_followup and not state.portals.has(key(landing.x, landing.y))
+	if state.points == 0 and state.forest_followup and available_moves(p).is_empty():
+		state.forest_followup = false
 	if arrived.x == LENGTH - 1:
 		state.phase = "won"
 		state.message = "%s wins!" % BOARD.PLAYER_NAMES[p]
@@ -1179,7 +1207,7 @@ func move_racer(p: int, data: Dictionary) -> void:
 		player.last_activity = player.activity.duplicate()
 		player.completed_round = state.round
 		state.placed_this_turn.clear()
-	elif state.points == 0: next_move()
+	elif state.points == 0 and not state.forest_followup: next_move()
 
 func discard_magic_card(p: int, card: String) -> void:
 	state.players[p].magic.erase(card)
@@ -1213,6 +1241,11 @@ func receive_state(s: Dictionary, assigned: int) -> void:
 
 func state_for_seat(seat: int) -> Dictionary:
 	var snapshot := state.duplicate(true)
+	if state.phase != "move" or seat != current_player(): snapshot.erase("forest_followup")
+	if state.phase == "guess":
+		snapshot.guess_ready = state.guesses.keys()
+		for racer in snapshot.guesses.keys():
+			if racer != str(seat): snapshot.guesses.erase(racer)
 	snapshot.patrolling_monsters = {}
 	for tile_key in snapshot.monsters:
 		if state.monster_homes.has(tile_key) and state.monster_homes[tile_key] != RACE_BOARD.coordinates(tile_key):
@@ -1227,9 +1260,10 @@ func state_for_seat(seat: int) -> Dictionary:
 		snapshot.log = []
 		if " to tile " in snapshot.message or " moved to tile " in snapshot.message:
 			snapshot.message = "A racer moved."
-		for field in ["terrain", "terrain_anchors", "bridge_base", "monsters", "monster_health", "monster_stats", "patrolling_monsters", "placed_this_turn", "portals", "curses"]:
-			for tile_key in snapshot[field].keys():
-				if not RACE_BOARD.can_see(state, viewer, RACE_BOARD.coordinates(tile_key)): snapshot[field].erase(tile_key)
+		for field in ["terrain", "terrain_anchors", "bridge_base", "frozen_pits", "monsters", "monster_health", "monster_stats", "patrolling_monsters", "placed_this_turn", "portals", "curses"]:
+			var tiles: Dictionary = snapshot.get(field, {})
+			for tile_key in tiles.keys():
+				if not RACE_BOARD.can_see(state, viewer, RACE_BOARD.coordinates(tile_key)): tiles.erase(tile_key)
 		for tile_key in snapshot.terrain_anchors.keys():
 			if not RACE_BOARD.can_see(state, viewer, snapshot.terrain_anchors[tile_key]): snapshot.terrain_anchors.erase(tile_key)
 		var notice_tile: Vector2i = snapshot.get("encounter_notice", {}).get("tile", Vector2i(-1, -1))
@@ -1380,7 +1414,10 @@ func bot_move_option(p: int) -> Dictionary:
 		for option in available_moves(p).values():
 			if best.is_empty() or option.position.x > best.position.x: best = option
 		return best
-	if state.points <= 0: return {}
+	if state.points <= 0:
+		for option in available_moves(p).values():
+			return option
+		return {}
 	var player: Dictionary = state.players[p]
 	var position := Vector2i(player.x, player.y)
 	var can_jump: bool = state.effect == "jump" and not state.jumped
@@ -1555,6 +1592,10 @@ func follow_track(column: int) -> void:
 		track_scroll.scroll_horizontal = maxi(0, int(BOARD.TRACK_ORIGIN.x + (column + 0.5) * board_view.tile_size() - track_scroll.size.x / 2.0))
 
 func show_opening() -> void:
+	var continuing_guess: bool = state.phase == "guess" and is_instance_valid(guess_entry) and guess_entry.is_inside_tree()
+	var draft := guess_entry.text if continuing_guess else ""
+	var caret := guess_entry.caret_column if continuing_guess else 0
+	guess_entry = null
 	track_panel = null
 	track_scroll = null
 	clear_ui()
@@ -1565,13 +1606,20 @@ func show_opening() -> void:
 	box.get_parent().custom_minimum_size = Vector2(380, 220)
 	if not notice.is_empty(): text_label(box, notice, 15, Color("ffcf74"), true)
 	var slot: int = get_meta("slot", 0)
-	text_label(box, "YOU ARE  %s  %s" % [BOARD.PLAYER_ICONS[slot], BOARD.PLAYER_NAMES[slot]], 18, COLORS[slot])
+	if state.phase != "standings":
+		text_label(box, "YOU ARE  %s  %s" % [BOARD.PLAYER_ICONS[slot], BOARD.PLAYER_NAMES[slot]], 18, COLORS[slot])
 	if state.phase == "guess":
+		box.get_parent().custom_minimum_size.x = 460
 		text_label(box, "GUESS THE NUMBER", 24, Color("ffcf74"))
 		text_label(box, "Choose a number from 1 to 100. Closest goes first.", 15, Color("bed0e4"), true)
+		var ready: Array = state.get("guess_ready", state.guesses.keys())
 		if slot in state.guess_group and not state.guesses.has(str(slot)):
 			var entry := LineEdit.new()
+			entry.name = "GuessEntry"
+			guess_entry = entry
 			entry.placeholder_text = "Your guess (1–100)"
+			entry.text = draft
+			entry.caret_column = caret
 			var guess_row := HBoxContainer.new()
 			box.add_child(guess_row)
 			entry.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1592,7 +1640,15 @@ func show_opening() -> void:
 			primary_button("Submit guess", submit, box).custom_minimum_size.y = 36
 			entry.call_deferred("grab_focus")
 		else:
-			text_label(box, "Waiting for the other guesses…", 17)
+			text_label(box, "Guess submitted" if state.guesses.has(str(slot)) else "Waiting for the tied racers…", 17)
+		var status := HBoxContainer.new()
+		status.add_theme_constant_override("separation", 8)
+		box.add_child(status)
+		for p: int in state.guess_group:
+			var racer := panel_box(status, Color("192d37"))
+			racer.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			text_label(racer, "%s %s" % [BOARD.PLAYER_ICONS[p], BOARD.PLAYER_NAMES[p]], 14, COLORS[p])
+			text_label(racer, "Ready" if str(p) in ready else "Guessing…", 13, Color("8adbbb") if str(p) in ready else Color("bed0e4"))
 	elif state.phase == "reveal":
 		text_label(box, "THE 100-SIDED DIE", 20, Color("ffcf74"))
 		var number := text_label(box, "?", 52, Color.WHITE)
@@ -1603,10 +1659,17 @@ func show_opening() -> void:
 		var winner := text_label(box, "", 19)
 		tween.tween_callback(func(): winner.text = "%s %s closest!" % [" & ".join(names), "is" if names.size() == 1 else "are"])
 	else:
+		box.get_parent().custom_minimum_size.x = 520
 		text_label(box, "STARTING ORDER", 24, Color("ffcf74"))
+		var lineup := HBoxContainer.new()
+		lineup.add_theme_constant_override("separation", 8)
+		box.add_child(lineup)
 		for i in range(state.order.size()):
 			var p: int = state.order[i]
-			text_label(box, "%d.  %s  %s%s" % [i + 1, BOARD.PLAYER_ICONS[p], BOARD.PLAYER_NAMES[p], "  •  YOU" if p == slot else ""], 19, COLORS[p])
+			var racer := panel_box(lineup, COLORS[p].darkened(0.76))
+			racer.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			text_label(racer, "%d  %s" % [i + 1, BOARD.PLAYER_ICONS[p]], 24, COLORS[p])
+			text_label(racer, BOARD.PLAYER_NAMES[p] + (" · You" if p == slot else ""), 15)
 		text_label(box, "The race is about to begin…", 14, Color("bed0e4"))
 
 func action_card(parent: Node, title: String, subtitle: String, callback: Callable) -> void:
@@ -1654,6 +1717,8 @@ func show_turn_status(slot: int, message: String) -> void:
 			points = "✿  +1     " + points
 			hint += " · Meadow: −1 step +1 bonus"
 		if state.points == 0 and state.phase == "move" and not message.is_empty():
+			if state.get("forest_followup", false):
+				message = "Forest stride · One free step"
 			var no_moves := compact_label(status, message, 14, tint)
 			no_moves.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 		else:
@@ -1801,6 +1866,7 @@ func add_hand_card(parent: Control, player: Dictionary, board, can_place_terrain
 	elif can_place_terrain and card in TERRAIN:
 		face.terrain = card
 		face.measure_tile = board.tile_size
+		face.preview_board = board
 		face.mouse_default_cursor_shape = Control.CURSOR_DRAG
 		face.drag_updated.connect(board.update_card_target)
 		face.drag_released.connect(board.drop_card)
@@ -2189,6 +2255,7 @@ func create_track() -> void:
 	viewport.add_child(track_scroll)
 	track_scroll.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	board_view = BOARD.new()
+	board_view.carved_style = audio_settings.use_carved_board
 	board_view.large_tiles = not fit_track
 	board_view.visible_area = track_scroll
 	board_view.terrain_descriptions = CARD_DESCRIPTIONS

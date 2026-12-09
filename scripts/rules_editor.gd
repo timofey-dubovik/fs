@@ -39,7 +39,8 @@ func _ready() -> void:
 	screen.add_theme_constant_override("separation", 12)
 	margin.add_child(screen)
 
-	_build_header(screen)
+	var header: VBoxContainer = get_parent().panel_box(screen, Color("213c46"))
+	_text(header, "Run settings" if online else "Set up a solo race", 30, GOLD)
 
 	var body := HBoxContainer.new()
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -47,6 +48,7 @@ func _ready() -> void:
 	screen.add_child(body)
 	var hand: VBoxContainer = get_parent().panel_box(body)
 	hand.get_parent().custom_minimum_size.x = 238
+	hand.get_parent().size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	hand.add_theme_constant_override("separation", 10)
 	if not online:
 		_text(hand, "Total racers", 18)
@@ -84,14 +86,36 @@ func _ready() -> void:
 		_text(summary, kind.capitalize(), 14, _tint(kind))
 		deck_summaries[kind] = _text(summary, "", 14, MUTED)
 
+	var deck_panel: VBoxContainer = get_parent().panel_box(body)
+	deck_panel.get_parent().size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	deck_panel.get_parent().size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	deck_panel.add_theme_constant_override("separation", 10)
+	var deck_controls := HBoxContainer.new()
+	deck_panel.add_child(deck_controls)
+	var deck_title := _text(deck_controls, "Deck", 21)
+	deck_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var customize := Button.new()
+	customize.text = "Customize deck"
+	customize.toggle_mode = true
+	customize.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	deck_controls.add_child(customize)
+	_build_presets(deck_panel)
 	var decks := TabContainer.new()
 	decks.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	decks.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	decks.add_theme_font_size_override("font_size", 16)
 	decks.add_theme_stylebox_override("panel", _surface(Color("18283a"), 8, 10))
 	decks.add_theme_stylebox_override("tab_selected", _surface(Color("314b61"), 5, 10))
 	decks.add_theme_stylebox_override("tab_unselected", _surface(Color("1c2c3e"), 5, 10))
 	decks.add_theme_stylebox_override("tab_hovered", _surface(Color("2c4257"), 5, 10))
-	body.add_child(decks)
+	deck_panel.add_child(decks)
+	decks.hide()
+	var deck_help := _text(deck_panel, "Choose a preset or adjust individual card counts.", 14, MUTED)
+	customize.toggled.connect(func(expanded: bool):
+		decks.visible = expanded
+		deck_panel.get_parent().size_flags_vertical = Control.SIZE_FILL if expanded else Control.SIZE_SHRINK_BEGIN
+		deck_help.visible = not expanded
+		customize.text = "Hide deck details" if expanded else "Customize deck")
 	for kind in RULES.CARDS:
 		var deck_view := _deck_view(kind)
 		decks.add_child(deck_view)
@@ -108,33 +132,22 @@ func _ready() -> void:
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	actions.add_child(spacer)
-	commit_button = get_parent().primary_button("Save rules" if online else "Start solo race", _submit, actions)
+	commit_button = get_parent().primary_button("Save rules" if online else "Choose character", _submit, actions)
 	commit_button.custom_minimum_size = Vector2(154, 38)
 	_refresh()
 	back.grab_focus.call_deferred()
 
-func _build_header(screen: VBoxContainer) -> void:
-	var header: VBoxContainer = get_parent().panel_box(screen, Color("213c46"))
-	var row := HBoxContainer.new()
-	row.add_theme_constant_override("separation", 16)
-	header.add_child(row)
-	var title := VBoxContainer.new()
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	row.add_child(title)
-	_text(title, "RUN SETTINGS", 30, GOLD)
-	_text(title, "Online lobby" if online else "Solo race", 15, MUTED)
-	var presets := VBoxContainer.new()
-	presets.add_theme_constant_override("separation", 3)
-	row.add_child(presets)
-	preset_status = _text(presets, "Deck presets", 14, MUTED)
+func _build_presets(parent: VBoxContainer) -> void:
+	preset_status = _text(parent, "Deck presets", 14, MUTED)
 	var choices := HBoxContainer.new()
 	choices.add_theme_constant_override("separation", 6)
-	presets.add_child(choices)
+	parent.add_child(choices)
 	for name in RULES.DECK_PRESETS:
 		var decks := RULES.deck_preset(name)
 		preset_decks[name] = decks
 		var totals := "%d terrain · %d magic" % [RULES.total(decks, "terrain"), RULES.total(decks, "magic")]
 		var button := _choice_button(choices, name + "\n" + totals)
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.custom_minimum_size = Vector2(126, 44)
 		button.tooltip_text = "Apply the %s preset to both decks. Restores all card types and keeps the starting hand." % name
 		button.pressed.connect(func(): _apply_preset(name))
